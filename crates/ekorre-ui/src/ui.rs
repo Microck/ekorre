@@ -43,7 +43,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Colours do not follow `instant_changes`, and a hover would fade out.
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
     // The buttons of a macOS window lie over the header.
-    let controls = cx.chrome_insets().leading;
+    let mut controls = cx.chrome_insets().leading;
+    if controls > 0.0 {
+        controls += t.space.s2;
+    }
     match s.page() {
         None => home::view(s, root, controls),
         Some(page) => root
