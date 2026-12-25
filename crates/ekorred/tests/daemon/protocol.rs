@@ -79,7 +79,7 @@ async fn a_conversation_starts_with_hello_in_the_same_version() {
                 id: 1,
                 outcome: Outcome::Ok(Response::Welcome {
                     protocol: 1,
-                    daemon_version: "0.1.0".into(),
+                    daemon_version: env!("CARGO_PKG_VERSION").into(),
                 }),
             })
         );
