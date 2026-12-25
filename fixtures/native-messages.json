@@ -1,0 +1,26 @@
+{
+  "extension": [
+    {"id": 1, "request": {"type": "hello", "protocol": 1}},
+    {"id": 2, "request": {"type": "list_countries"}},
+    {"id": 3, "request": {"type": "open_lease", "country": "DE"}},
+    {"id": 4, "request": {"type": "close_lease", "lease": "0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11"}}
+  ],
+  "host": [
+    {"kind": "response", "id": 1, "outcome": {"ok": {"type": "welcome", "protocol": 1, "desktop": {"protection": "full_device", "country": "SE"}}}},
+    {"kind": "response", "id": 1, "outcome": {"ok": {"type": "countries", "countries": ["DE", "SE"]}}},
+    {"kind": "response", "id": 1, "outcome": {"ok": {"type": "lease", "lease": {"id": "0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11", "country": "DE", "host": "127.0.0.1", "port": 49731, "username": "k3v9", "password": "b1946ac92492d234"}}}},
+    {"kind": "response", "id": 1, "outcome": {"ok": {"type": "done"}}},
+    {"kind": "response", "id": 2, "outcome": {"error": {"code": "no_proxy_for_country", "message": "No proxy is set up for Sweden."}}},
+    {"kind": "event", "event": {"type": "desktop_changed", "desktop": {"protection": "blocking", "country": null}}},
+    {"kind": "event", "event": {"type": "lease_ended", "lease": "0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11"}},
+    {"kind": "event", "event": {"type": "daemon_lost"}}
+  ],
+  "refused_by_host": [
+    {"id": 1, "request": {"type": "list_countries", "password": "s3cret"}},
+    {"id": 1, "request": {"type": "open_lease", "country": "DE", "password": "s3cret"}},
+    {"id": 1, "password": "s3cret", "request": {"type": "hello", "protocol": 1}},
+    {"id": 1, "request": {"type": "disconnect"}},
+    {"id": 1, "request": {"type": "open_lease", "country": "de"}},
+    {"id": 1, "request": {"type": "open_lease", "country": "QQ"}}
+  ]
+}

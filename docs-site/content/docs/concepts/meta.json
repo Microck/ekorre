@@ -1,0 +1,7 @@
+{
+  "title": "Architecture and security",
+  "pages": [
+    "threat-model",
+    "architecture"
+  ]
+}

@@ -1,0 +1,844 @@
+//! The state behind the window, and everything that changes it.
+//!
+//! The daemon owns the truth. This side keeps the last thing it said, the forms that the user is
+//! filling in, and two preferences that only the window needs.
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+
+use ekorre_core::{
+    ConfigExport, CountryCode, ImportOutcome, Settings, SourceId, SourceView, TunnelState,
+    UnixMillis,
+    ipc::{Client, ClientError, Event},
+};
+use rune::{
+    Image, ImageCache, LiveRegion, TextEdit, Tx, Waker,
+    prefs::{Prefs, PrefsError},
+};
+
+use crate::{
+    account::AccountForm,
+    banner::{Action, Banner, Problem, SIGN_IN_MINUTES, deadline},
+    import::{ImportForm, proxies},
+    map::Maps,
+    service::{BrowserCommand, Inventory, Reply, Service, Snapshot, Task, Update, spawn},
+    status::{format_thousandths, parse_thousandths},
+    theme::Logo,
+    tray::TrayLink,
+};
+
+const RECENT_COUNTRIES: usize = 5;
+/// The points that the squirrel gets on the page about Ekorre.
+pub const LOGO_SIZE: f32 = 96.0;
+/// The points that the head is drawn at. The header and the pin show it a little smaller.
+const HEAD_SIZE: f32 = 48.0;
+/// Three times its size stays sharp on every common display scale.
+const LOGO_SCALE: f32 = 3.0;
+
+/// The keys of the two preferences. They stay on this side, because the daemon has no use for them.
+const RECENT: &str = "recent_countries";
+const PRICE: &str = "price_per_gb_thousandths";
+
+pub enum Daemon {
+    Starting,
+    Offline(Problem),
+    Online(Box<Snapshot>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Countries,
+    Proxies,
+    Proxy(SourceId),
+    Paste,
+    Account,
+    Pick(Pick),
+    Settings,
+    // The pages below open from the settings.
+    Data,
+    ExitCheck,
+    Browser,
+    Configuration,
+    About,
+}
+
+/// The two lists of countries. A country can be in both, and opens in each on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CountryList {
+    Recent,
+    All,
+}
+
+/// What a choice in the country picker applies to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// The country of one static proxy.
+    Proxy(SourceId),
+    /// The country of every proxy in the pasted list.
+    Paste,
+    /// The countries of the account form. More than one can be on.
+    Account,
+    /// The country to connect to when the computer starts.
+    AutoConnect,
+}
+
+/// A question that must be answered before something happens that is hard to undo.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Confirm {
+    SignIn,
+    Remove(SourceId),
+    ReplaceConfig(Box<ConfigExport>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub is_error: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    Mb,
+    Gb,
+}
+
+impl Unit {
+    fn bytes(self) -> u64 {
+        match self {
+            Self::Mb => 1_000_000,
+            Self::Gb => 1_000_000_000,
+        }
+    }
+}
+
+/// The settings that are typed. The switches need no form, because they save at once.
+pub struct SettingsForm {
+    pub cap: TextEdit,
+    pub unit: Unit,
+    pub price: TextEdit,
+    pub exit_check: TextEdit,
+    pub error: Option<(Field, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Cap,
+    Price,
+    ExitCheck,
+}
+
+pub struct State {
+    pub service: Service,
+    pub daemon: Daemon,
+    /// The open pages above the main view, the current one last.
+    pub pages: Vec<Page>,
+    pub notice: Option<Notice>,
+    pub confirm: Option<Confirm>,
+    /// The requests that the window waits for. See [`Self::is_waiting`].
+    pub busy: Vec<Task>,
+    /// Whether the panel of the main view shows the details of the connection.
+    pub details_open: bool,
+    /// The countries whose proxies are on screen.
+    pub opened: BTreeSet<(CountryList, CountryCode)>,
+    pub chosen: Option<CountryCode>,
+    pub recent: Vec<CountryCode>,
+    /// In thousandths, for each GB. The currency is the user's own.
+    pub price: Option<u64>,
+    /// Where the two preferences are saved. `None` in tests and headless runs.
+    prefs_file: Option<PathBuf>,
+    /// The clock that countdowns and "5 min ago" read.
+    pub now: UnixMillis,
+    pub search: TextEdit,
+    pub import: ImportForm,
+    pub account: AccountForm,
+    pub account_error: Option<String>,
+    pub settings: SettingsForm,
+    /// What `ekorre-nmh` last printed.
+    pub browser: Option<String>,
+    pub tray: Option<TrayLink>,
+    /// `Some(false)` on a desktop that shows no tray icons.
+    pub tray_shown: Option<bool>,
+    pub maps: Maps,
+    heads: [Image; 2],
+    logos: [Image; 2],
+}
+
+impl State {
+    /// `prefs` is `Prefs::memory()` in tests, so that they never touch the user's file.
+    pub fn new(service: Service, prefs: &Prefs, waker: Waker) -> Self {
+        let images = ImageCache::new(waker.clone());
+        let draw = |svg: &'static [u8], size| images.svg(svg, size, LOGO_SCALE);
+        let recent = prefs
+            .get::<Vec<String>>(RECENT)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|code| code.parse().ok())
+            .take(RECENT_COUNTRIES)
+            .collect();
+        let price = prefs.get(PRICE);
+        Self {
+            service,
+            daemon: Daemon::Starting,
+            pages: Vec::new(),
+            notice: None,
+            confirm: None,
+            busy: Vec::new(),
+            details_open: false,
+            opened: BTreeSet::new(),
+            chosen: None,
+            recent,
+            price,
+            prefs_file: prefs.path().map(Path::to_owned),
+            now: SystemTime::now().into(),
+            search: TextEdit::default(),
+            import: ImportForm::default(),
+            account: AccountForm::default(),
+            account_error: None,
+            settings: SettingsForm {
+                cap: TextEdit::default(),
+                unit: Unit::Gb,
+                price: TextEdit::new(price.map(format_thousandths).unwrap_or_default()),
+                exit_check: TextEdit::default(),
+                error: None,
+            },
+            browser: None,
+            tray: None,
+            tray_shown: None,
+            maps: Maps::new(waker),
+            heads: Logo::ALL.map(|logo| draw(logo.head(), HEAD_SIZE)),
+            logos: Logo::ALL.map(|logo| draw(logo.svg(), LOGO_SIZE)),
+        }
+    }
+
+    /// For tests and headless pictures: no daemon, no saved preferences.
+    pub fn detached() -> Self {
+        Self::new(Service::detached(), &Prefs::memory(), Arc::new(|| {}))
+    }
+
+    /// The whole squirrel.
+    pub fn logo(&self, logo: Logo) -> &Image {
+        &self.logos[logo as usize]
+    }
+
+    pub fn head(&self, logo: Logo) -> &Image {
+        &self.heads[logo as usize]
+    }
+
+    pub fn online(&self) -> Option<&Snapshot> {
+        match &self.daemon {
+            Daemon::Online(snapshot) => Some(snapshot),
+            Daemon::Starting | Daemon::Offline(_) => None,
+        }
+    }
+
+    pub fn page(&self) -> Option<Page> {
+        self.pages.last().copied()
+    }
+
+    pub fn banner(&self) -> Banner {
+        match &self.daemon {
+            Daemon::Starting => Banner::starting(),
+            Daemon::Offline(problem) => Banner::offline(problem),
+            Daemon::Online(snapshot) => Banner::online(&snapshot.status, self.target(), self.now),
+        }
+    }
+
+    /// The proxies and countries, when there is a daemon and it gives them.
+    pub fn inventory(&self) -> Option<&Inventory> {
+        self.online()?.inventory.as_ref().ok()
+    }
+
+    /// The country that "Connect" uses: the last one the user picked, as long as a proxy has it.
+    pub fn target(&self) -> Option<CountryCode> {
+        let mut picked = self.chosen.iter().chain(&self.recent).copied();
+        match &self.online()?.inventory {
+            Ok(Inventory { countries, .. }) => picked
+                .find(|wanted| countries.iter().any(|entry| entry.country == Some(*wanted)))
+                .or_else(|| countries.iter().find_map(|entry| entry.country)),
+            // The daemon may still know the way there, and it says so if not.
+            Err(_) => picked.next(),
+        }
+    }
+
+    /// Asks for the map that belongs to what the main view shows. Returns true when the map on
+    /// screen changed.
+    pub fn draw_map(&mut self) -> bool {
+        let Banner { place, look, .. } = self.banner();
+        self.maps.show(place, look)
+    }
+
+    pub fn source(&self, id: SourceId) -> Option<&SourceView> {
+        self.inventory()?
+            .sources
+            .iter()
+            .find(|source| source.id == id)
+    }
+
+    pub fn is_busy(&self, task: &Task) -> bool {
+        self.busy.contains(task)
+    }
+
+    /// From a press on "Connect" or "Disconnect" until the daemon reacts. The buttons wait for that,
+    /// so a "Cancel" can never overtake the "Connect" before it.
+    pub fn is_waiting(&self) -> bool {
+        self.busy.iter().any(Task::changes_connection)
+    }
+
+    /// A new state answers every press before it. The reply to an older press can come later, and by
+    /// then it must not end the wait of a newer one.
+    fn stop_waiting(&mut self) {
+        self.busy.retain(|task| !task.changes_connection());
+    }
+
+    // What the daemon says.
+
+    pub fn apply(&mut self, update: Update, tx: &mut Tx) {
+        // A change of protection is news, not an effect. It shows at once.
+        tx.instant();
+        self.now = SystemTime::now().into();
+        match update {
+            Update::Online(snapshot) => {
+                self.stop_waiting();
+                self.details_open = false;
+                self.daemon = Daemon::Online(snapshot);
+                self.load_settings(None);
+                self.note_country();
+            }
+            Update::Offline(problem) => {
+                self.stop_waiting();
+                self.details_open = false;
+                self.confirm = None;
+                self.daemon = Daemon::Offline(problem);
+            }
+            Update::Event(event) => self.hear(event, tx),
+            Update::Inventory(inventory) => {
+                if let Daemon::Online(snapshot) = &mut self.daemon {
+                    snapshot.inventory = inventory;
+                }
+            }
+            Update::Reply(task, result) => {
+                self.busy.retain(|busy| *busy != task);
+                match result {
+                    Ok(reply) => self.finish(&task, reply, tx),
+                    Err(message) => self.fail(format!("{} {message}", failed(&task)), tx),
+                }
+            }
+        }
+        self.refresh_tray();
+    }
+
+    fn hear(&mut self, event: Event, tx: &mut Tx) {
+        let Daemon::Online(snapshot) = &mut self.daemon else {
+            return;
+        };
+        match event {
+            Event::StatusChanged { status } => {
+                // A new connection asks the provider again.
+                if matches!(status.state, TunnelState::Connecting { .. }) {
+                    snapshot.refused_ports.clear();
+                }
+                if !is_same_connection(&snapshot.status.state, &status.state) {
+                    self.details_open = false;
+                }
+                snapshot.status = status;
+                self.stop_waiting();
+                // The question belongs to the block that was on screen.
+                if self.confirm == Some(Confirm::SignIn) {
+                    self.confirm = None;
+                }
+                self.note_country();
+                if self.pages.is_empty() {
+                    tx.scroll_to_instant("scroll", 0.0, 0.0);
+                }
+            }
+            Event::UsageChanged { usage } => snapshot.usage = Some(usage),
+            Event::SettingsChanged { settings } => {
+                let before = snapshot.settings.replace(settings);
+                self.load_settings(before.as_ref());
+            }
+            Event::PortRefused { port } => {
+                if let Err(place) = snapshot.refused_ports.binary_search(&port) {
+                    snapshot.refused_ports.insert(place, port);
+                }
+            }
+            Event::VpnConflict { name } => snapshot.other_vpn = Some(name),
+            // The link reads the lists again and sends them as `Update::Inventory`. Leases belong
+            // to browsers.
+            Event::InventoryChanged | Event::LeaseEnded { .. } => {}
+        }
+    }
+
+    fn finish(&mut self, task: &Task, reply: Reply, tx: &mut Tx) {
+        match (task, reply) {
+            (Task::Import, Reply::Imported(rows)) => {
+                let saved = rows
+                    .iter()
+                    .filter(|row| matches!(row.outcome, ImportOutcome::Parsed { .. }))
+                    .count();
+                self.import.keep_unsaved(&rows);
+                let added = proxies(saved);
+                if saved == rows.len() {
+                    self.pages = vec![Page::Proxies];
+                    self.tell(format!("Added {added}."), tx);
+                } else {
+                    self.tell(
+                        format!("Added {added}. The lines below were not added."),
+                        tx,
+                    );
+                }
+            }
+            (Task::AddAccount, _) => {
+                self.account.clear();
+                self.pages = vec![Page::Proxies];
+                self.tell("Account added.".to_owned(), tx);
+            }
+            (Task::Remove, _) => {
+                self.pages = vec![Page::Proxies];
+                self.tell("Proxy removed.".to_owned(), tx);
+            }
+            (Task::SetCountry, _) => {
+                if matches!(self.page(), Some(Page::Pick(Pick::Proxy(_)))) {
+                    self.pages.pop();
+                }
+            }
+            (Task::SaveSettings, _) => {
+                if self.page() == Some(Page::Pick(Pick::AutoConnect)) {
+                    self.back(tx);
+                }
+            }
+            (Task::Probe(id), Reply::Checked(report)) => {
+                if let Daemon::Online(snapshot) = &mut self.daemon
+                    && let Ok(Inventory { sources, .. }) = &mut snapshot.inventory
+                    && let Some(source) = sources.iter_mut().find(|source| source.id == *id)
+                {
+                    source.last_probe = Some(report);
+                }
+                tx.announce("Check finished.", LiveRegion::Polite);
+            }
+            (Task::Export, Reply::Exported(path)) => {
+                self.tell(format!("Saved to {}.", path.display()), tx);
+            }
+            (Task::ReadConfig, Reply::ConfigRead(document)) => {
+                self.confirm = Some(Confirm::ReplaceConfig(document));
+            }
+            (Task::ImportConfig, _) => {
+                self.tell("Configuration replaced.".to_owned(), tx);
+            }
+            (Task::BrowserLink, Reply::BrowserLink(text)) => self.browser = Some(text),
+            // The daemon tells the rest as events.
+            _ => {}
+        }
+    }
+
+    pub fn fail(&mut self, text: String, tx: &mut Tx) {
+        tx.announce(text.clone(), LiveRegion::Assertive);
+        self.notice = Some(Notice {
+            text,
+            is_error: true,
+        });
+    }
+
+    fn tell(&mut self, text: String, tx: &mut Tx) {
+        tx.announce(text.clone(), LiveRegion::Polite);
+        self.notice = Some(Notice {
+            text,
+            is_error: false,
+        });
+    }
+
+    /// Follows the country of the connection, and remembers the ones that worked.
+    fn note_country(&mut self) {
+        let Some(snapshot) = self.online() else {
+            return;
+        };
+        let state = &snapshot.status.state;
+        let Some(country) = state.country() else {
+            return;
+        };
+        let has_worked = matches!(state, TunnelState::Connected { .. });
+        if has_worked && self.recent.first() != Some(&country) {
+            self.recent.retain(|known| *known != country);
+            self.recent.insert(0, country);
+            self.recent.truncate(RECENT_COUNTRIES);
+            let codes: Vec<String> = self.recent.iter().map(CountryCode::to_string).collect();
+            self.save(move |prefs| prefs.set(RECENT, &codes));
+        }
+        self.chosen = Some(country);
+    }
+
+    // What the user does.
+
+    /// Starts one request of a kind at a time, so two presses cannot race each other.
+    fn start(&mut self, task: Task, run: impl FnOnce(&Service)) {
+        if !self.is_busy(&task) {
+            self.busy.push(task);
+            run(&self.service);
+        }
+    }
+
+    fn ask(
+        &mut self,
+        task: Task,
+        request: impl FnOnce(&Client) -> Result<Reply, ClientError> + Send + 'static,
+    ) {
+        self.start(task.clone(), |service| service.ask(task, request));
+    }
+
+    /// For requests that the daemon only confirms.
+    fn tell_daemon(
+        &mut self,
+        task: Task,
+        request: impl FnOnce(&Client) -> Result<(), ClientError> + Send + 'static,
+    ) {
+        self.ask(task, |client| request(client).map(|()| Reply::Done));
+    }
+
+    pub fn act(&mut self, action: Action, tx: &mut Tx) {
+        tx.instant();
+        self.notice = None;
+        match action {
+            Action::Connect(country) | Action::Retry(country) | Action::Reconnect(country) => {
+                self.connect(country, tx);
+            }
+            Action::Cancel | Action::Disconnect => {
+                self.tell_daemon(Task::Disconnect, Client::disconnect);
+            }
+            Action::SignIn => {
+                self.confirm = Some(Confirm::SignIn);
+                tx.focus("confirm-no", tx.by_keys());
+            }
+            Action::ChooseCountry => self.open(Page::Countries, tx),
+            Action::AddProxies => self.open(Page::Proxies, tx),
+            Action::RaiseCap => self.open(Page::Data, tx),
+            Action::FindService => {
+                self.daemon = Daemon::Starting;
+                self.service.retry();
+                self.refresh_tray();
+            }
+        }
+    }
+
+    /// Connects and shows the main view, where the progress is.
+    pub fn connect(&mut self, country: CountryCode, tx: &mut Tx) {
+        tx.instant();
+        self.chosen = Some(country);
+        self.pages.clear();
+        self.notice = None;
+        // An older "Connect" may still wait for its answer. The newest one counts.
+        self.busy.retain(|task| *task != Task::Connect);
+        self.tell_daemon(Task::Connect, move |client| client.connect_to(country));
+    }
+
+    pub fn open(&mut self, page: Page, tx: &mut Tx) {
+        tx.instant();
+        self.notice = None;
+        self.confirm = None;
+        self.search.clear();
+        match page {
+            Page::Settings | Page::Data | Page::ExitCheck => self.load_settings(None),
+            Page::Countries => self.opened.clear(),
+            _ => {}
+        }
+        self.pages.push(page);
+        tx.focus("back", tx.by_keys());
+    }
+
+    pub fn back(&mut self, tx: &mut Tx) {
+        tx.instant();
+        self.notice = None;
+        self.confirm = None;
+        self.search.clear();
+        let trigger = match self.pages.pop() {
+            Some(Page::Countries) => "open-countries".to_owned(),
+            Some(Page::Proxies) => "open-proxies".to_owned(),
+            Some(Page::Settings) => "open-settings".to_owned(),
+            Some(Page::Proxy(id)) => format!("proxy-{}", id.short()),
+            Some(Page::Paste) => "open-paste".to_owned(),
+            Some(Page::Account) => "open-account".to_owned(),
+            Some(Page::Pick(_)) => "open-pick".to_owned(),
+            // The main view opens this page too, when the cap blocks the connection.
+            Some(Page::Data) if self.pages.is_empty() => "main-action".to_owned(),
+            Some(Page::Data) => "open-data".to_owned(),
+            Some(Page::ExitCheck) => "open-exit-check".to_owned(),
+            Some(Page::Browser) => "open-browser".to_owned(),
+            Some(Page::Configuration) => "open-configuration".to_owned(),
+            Some(Page::About) => "open-about".to_owned(),
+            None => return,
+        };
+        tx.focus(trigger, tx.by_keys());
+    }
+
+    /// Shows or hides the proxies of a country.
+    pub fn toggle_country(&mut self, list: CountryList, country: CountryCode, tx: &mut Tx) {
+        tx.instant();
+        if !self.opened.remove(&(list, country)) {
+            self.opened.insert((list, country));
+        }
+    }
+
+    /// Carries out the question on screen.
+    pub fn confirm(&mut self, tx: &mut Tx) {
+        tx.instant();
+        match self.confirm.take() {
+            Some(Confirm::SignIn) => {
+                self.tell_daemon(Task::SignIn, |client| {
+                    client.sign_in_to_network(SIGN_IN_MINUTES)
+                });
+            }
+            Some(Confirm::Remove(source)) => {
+                self.tell_daemon(Task::Remove, move |client| client.remove_source(source));
+            }
+            Some(Confirm::ReplaceConfig(document)) => {
+                self.tell_daemon(Task::ImportConfig, |client| client.import_config(*document));
+            }
+            None => {}
+        }
+    }
+
+    pub fn pick(&mut self, pick: Pick, country: Option<CountryCode>, tx: &mut Tx) {
+        tx.instant();
+        match (pick, country) {
+            (Pick::Proxy(source), country) => {
+                self.tell_daemon(Task::SetCountry, move |client| {
+                    client.set_source_country(source, country)
+                });
+            }
+            (Pick::Paste, country) => {
+                self.import.country = country;
+                self.back(tx);
+            }
+            (Pick::Account, Some(country)) => {
+                if !self.account.countries.remove(&country) {
+                    self.account.countries.insert(country);
+                }
+            }
+            (Pick::Account, None) => self.account.countries.clear(),
+            // The page closes when the daemon has saved it.
+            (Pick::AutoConnect, country) => {
+                self.change_settings(|settings| settings.auto_connect = country);
+            }
+        }
+    }
+
+    pub fn add_pasted(&mut self, tx: &mut Tx) {
+        let counts = self.import.counts();
+        if counts.ready == 0 {
+            let text = if counts.unclear + counts.wrong == 0 {
+                "Paste at least one proxy."
+            } else {
+                "No line is ready to add. Correct the lines below."
+            };
+            self.fail(text.to_owned(), tx);
+            return;
+        }
+        self.notice = None;
+        let request = self.import.request();
+        self.ask(Task::Import, |client| request(client).map(Reply::Imported));
+    }
+
+    pub fn add_account(&mut self) {
+        match self.account.build() {
+            Ok(account) => {
+                self.account_error = None;
+                self.notice = None;
+                self.tell_daemon(Task::AddAccount, |client| {
+                    client.add_account(account).map(|_id| ())
+                });
+            }
+            Err(message) => self.account_error = Some(message),
+        }
+    }
+
+    pub fn probe(&mut self, source: SourceId, country: Option<CountryCode>) {
+        self.notice = None;
+        self.ask(Task::Probe(source), move |client| {
+            client.probe(source, country).map(Reply::Checked)
+        });
+    }
+
+    /// The daemon answers with `settings_changed`, and only that moves the switch.
+    pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) {
+        let Some(mut settings) = self.online().and_then(|online| online.settings.clone()) else {
+            return;
+        };
+        change(&mut settings);
+        self.notice = None;
+        self.tell_daemon(Task::SaveSettings, |client| client.set_settings(settings));
+    }
+
+    pub fn save_cap(&mut self) {
+        let text = self.settings.cap.text.trim();
+        let cap = if text.is_empty() {
+            None
+        } else {
+            let bytes = parse_thousandths(text)
+                .and_then(|amount| amount.checked_mul(self.settings.unit.bytes() / 1000))
+                .filter(|bytes| *bytes > 0);
+            if bytes.is_none() {
+                self.settings.error = Some((
+                    Field::Cap,
+                    "Enter a number above 0, such as 5 or 1.5. Leave it empty for no cap."
+                        .to_owned(),
+                ));
+                return;
+            }
+            bytes
+        };
+        self.settings.error = None;
+        self.change_settings(|settings| settings.monthly_cap_bytes = cap);
+    }
+
+    pub fn save_price(&mut self) {
+        let text = self.settings.price.text.trim();
+        let price = parse_thousandths(text).filter(|price| *price > 0);
+        if price.is_none() && !text.is_empty() {
+            self.settings.error = Some((
+                Field::Price,
+                "Enter a number above 0, such as 3 or 2.75.".to_owned(),
+            ));
+            return;
+        }
+        self.settings.error = None;
+        self.price = price;
+        self.save(move |prefs| match price {
+            Some(price) => prefs.set(PRICE, &price),
+            None => prefs.remove(PRICE),
+        });
+    }
+
+    /// Writes a preference away from the UI thread, because a slow disk must not hold up the
+    /// window. A failure costs little: the value still counts for as long as the program runs.
+    fn save(&self, change: impl FnOnce(&mut Prefs) -> Result<(), PrefsError> + Send + 'static) {
+        if let Some(file) = self.prefs_file.clone() {
+            spawn("ekorre-prefs", move || {
+                let _ = change(&mut Prefs::at(file));
+            });
+        }
+    }
+
+    pub fn save_exit_check(&mut self) {
+        let address = self.settings.exit_check.text.trim().to_owned();
+        let checked = Settings {
+            exit_check_url: address.clone(),
+            ..Settings::default()
+        };
+        if checked.validate().is_err() {
+            self.settings.error = Some((
+                Field::ExitCheck,
+                "The address must start with https://, or the proxy could forge the answer."
+                    .to_owned(),
+            ));
+            return;
+        }
+        self.settings.error = None;
+        self.change_settings(|settings| settings.exit_check_url = address);
+    }
+
+    pub fn export(&mut self, path: PathBuf) {
+        self.notice = None;
+        self.start(Task::Export, |service| service.export(path));
+    }
+
+    pub fn read_config(&mut self, path: PathBuf) {
+        self.notice = None;
+        self.start(Task::ReadConfig, |service| service.read_config(path));
+    }
+
+    pub fn browser_link(&mut self, command: BrowserCommand) {
+        self.notice = None;
+        self.start(Task::BrowserLink, |service| service.browser_link(command));
+    }
+
+    /// Fills the typed settings from the daemon's. With `before`, only the ones that changed, so a
+    /// press on a switch does not wipe what the user is typing below it.
+    fn load_settings(&mut self, before: Option<&Settings>) {
+        let Some(settings) = self.online().and_then(|online| online.settings.clone()) else {
+            return;
+        };
+        if before.is_none_or(|old| old.monthly_cap_bytes != settings.monthly_cap_bytes) {
+            let cap = settings.monthly_cap_bytes;
+            let unit = match cap {
+                Some(bytes) if bytes < Unit::Gb.bytes() => Unit::Mb,
+                _ => Unit::Gb,
+            };
+            let text = cap.map(|bytes| format_thousandths(bytes / (unit.bytes() / 1000)));
+            self.settings.unit = unit;
+            self.settings.cap.replace_text(text.unwrap_or_default());
+        }
+        if before.is_none_or(|old| old.exit_check_url != settings.exit_check_url) {
+            self.settings
+                .exit_check
+                .replace_text(settings.exit_check_url);
+        }
+        if before.is_none() {
+            let price = self.price.map(format_thousandths);
+            self.settings.price.replace_text(price.unwrap_or_default());
+            self.settings.error = None;
+        }
+    }
+
+    pub fn refresh_tray(&mut self) {
+        // Taken out for the moment, because the menu depends on the rest of the state.
+        if let Some(mut tray) = self.tray.take() {
+            tray.show(crate::tray::view(self));
+            self.tray = Some(tray);
+        }
+    }
+}
+
+/// Whether one state follows from the other within the same connection, as when the exit check
+/// reports the address.
+fn is_same_connection(old: &TunnelState, new: &TunnelState) -> bool {
+    matches!(
+        (old, new),
+        (TunnelState::Connected { since: old, .. }, TunnelState::Connected { since: new, .. })
+            if old == new
+    )
+}
+
+/// Runs before each frame, and returns true only when it changed something on screen.
+pub fn poll(state: &mut State, _seconds: f64, tx: &mut Tx) -> bool {
+    let has_new_map = state.draw_map();
+    count_down(state, tx) || has_new_map
+}
+
+/// Asks for the next second only while there is a countdown, so an idle window does no work.
+fn count_down(state: &mut State, tx: &mut Tx) -> bool {
+    let is_counting = state
+        .online()
+        .is_some_and(|online| deadline(&online.status.state).is_some());
+    if !is_counting {
+        return false;
+    }
+    tx.wake_after(Duration::from_secs(1));
+    let now: UnixMillis = SystemTime::now().into();
+    let moved = now.0 / 1000 != state.now.0 / 1000;
+    if moved {
+        state.now = now;
+        tx.instant();
+    }
+    moved
+}
+
+/// The outcome first. The reason follows it.
+fn failed(task: &Task) -> &'static str {
+    match task {
+        Task::Connect => "Could not connect.",
+        Task::Disconnect => "Could not disconnect.",
+        Task::SignIn => "Could not open the network for signing in.",
+        Task::Import => "No proxy was added.",
+        Task::AddAccount => "The account was not added.",
+        Task::Remove => "The proxy was not removed.",
+        Task::SetCountry => "The country was not changed.",
+        Task::Probe(_) => "The check did not finish.",
+        Task::SaveSettings => "The setting was not changed.",
+        Task::Export => "The configuration was not saved.",
+        Task::ReadConfig => "The file cannot be used, and nothing was changed.",
+        Task::ImportConfig => "The configuration was not replaced.",
+        Task::BrowserLink => "The browser link did not run.",
+    }
+}

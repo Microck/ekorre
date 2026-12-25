@@ -1,0 +1,94 @@
+---
+title: Wi-Fi sign-in and data caps
+description: Sign in through a captive hotel or airport portal, track estimated usage, and enforce a monthly data cap.
+---
+
+Complete two common operational tasks with `ekorred`: opening a brief sign-in window for captive Wi-Fi portals, and setting a monthly bandwidth cap for metered proxy plans.
+
+## Sign in to captive Wi-Fi networks
+
+Hotel, airport, and cafe networks block your proxy until you complete their captive portal page.
+
+In `tunnel` mode, Ekorre keeps the firewall closed while connecting, so the portal cannot load until you temporarily open web and DNS access.
+
+`ekorre wifi-signin` works only while `ekorred` is in `Connecting` or `Blocked` state.
+
+It closes the tunnel and applies a temporary `SignIn` firewall policy that permits direct DNS (TCP and UDP port `53`) and direct web ports (TCP `80`, `443`, `8080`, and `8443`) while keeping all other outbound ports blocked.
+
+<Callout type="warn" title="Traffic leaves directly during the sign-in window">
+While Wi-Fi sign-in is active, the local network can observe the websites and DNS lookups you make. Keep the window as short as you need and reconnect immediately after signing in.
+</Callout>
+
+To open a sign-in window from the command line, pass `--minutes` between `1` and `10` (defaults to `5`):
+
+```sh
+ekorre wifi-signin --minutes 5
+```
+
+```text title="Output"
+Direct web access open for 5 minutes. Sign in to Wi-Fi now; Ekorre will reconnect afterward.
+```
+
+To open a sign-in window from `ekorre-ui`:
+
+1. When the bottom panel shows **BLOCKED CONNECTION** for an offline, unresolved, unreachable, or timed-out proxy, click **Sign in to Wi-Fi**.
+2. Confirm with **Allow Wi-Fi sign-in (5 min)** (or click **Keep blocking** to cancel).
+3. Complete the captive portal page in your browser.
+4. Click **Reconnect now** (or run `ekorre connect <CC>`) to re-enable protection immediately, or wait for the countdown to finish and trigger automatic reconnection.
+
+If you run `ekorre wifi-signin` while already connected or disconnected, `ekorred` refuses the request with `Signing in to a network is possible only while Ekorre blocks the connection.`
+
+## Track usage and set a monthly data cap
+
+Whole-device tunneling routes OS updates, cloud sync clients, and background downloads through your proxy even when you are idle. On metered residential plans billed per gigabyte, set a monthly cap before connecting.
+
+For light browsing on expensive plans, use the [browser extension](/docs/guides/browser-extension) instead of tunneling the whole device.
+
+### View estimated usage
+
+Check bytes sent and received for the active session and the current UTC calendar month:
+
+```sh
+ekorre usage
+```
+
+```text title="Output"
+                  SENT    RECEIVED  TOTAL
+This session      1.2 kB  4.8 MB    4.8 MB
+This month (UTC)  5.0 MB  910.0 MB  915.0 MB
+
+Monthly cap 1.0 GB: 85.0 MB left
+
+Estimates only. Your provider's meter decides billing.
+```
+
+Ekorre counts both upload and download bytes (`up + down`) on upstream sockets across all tunnel traffic and browser extension leases combined.
+
+### Set, change, or remove a monthly cap
+
+To set a monthly limit, run `ekorre settings --cap` with a decimal unit (`MB`, `GB`, or `TB`, up to `1000 TB`). Pass `off` to remove the limit.
+
+```sh
+ekorre settings --cap 50GB
+```
+
+```text title="Output"
+mode                     tunnel
+lan                      on
+block-when-disconnected  off
+failover                 on
+cap                      50.0 GB
+auto-connect             off
+exit-check-url           https://www.cloudflare.com/cdn-cgi/trace
+```
+
+Ekorre uses decimal units (`1 GB = 1,000,000,000 bytes`, `1 MB = 1,000,000 bytes`, `1 TB = 1,000,000,000,000 bytes`) to match how proxy providers bill. Binary units such as `50GiB`, zero values (`0GB`), and negative values are rejected.
+
+In `ekorre-ui`, open **Settings** -> **Data** to configure **Monthly cap** (in **MB** or **GB**) and an optional **Price per GB (optional)** to estimate your monthly spend inside **Connection details**.
+
+### How cap enforcement and rollover work
+
+- **Local estimate only.** Ekorre counts upstream socket bytes locally, while your proxy provider's own meter decides your bill. Set your cap slightly below your plan allowance.
+- **80% warning and hard block.** `ekorre-ui` shows a warning notice once monthly usage reaches `80%` of the cap. When usage reaches `100%`, `ekorred` closes open proxy streams immediately and enters `Blocked` (`DataCapReached`) without automatic retries.
+- **Resuming after hitting the cap.** Raise or disable the cap with `ekorre settings --cap <SIZE>`, `ekorre settings --cap off`, or **Change data cap** in `ekorre-ui`. `ekorred` detects the cleared cap and reconnects automatically.
+- **UTC monthly rollover.** Totals persist in `usage.json` every 30 seconds and on shutdown. Counters reset at the start of each calendar month in UTC and move forward only, so a system clock set into the past cannot reset your cap on boot.

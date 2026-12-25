@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ekorre
+Comment=Route your whole computer through proxies you already own
+Exec=ekorre-ui
+Icon=dev.micr.ekorre
+Categories=Network;
+StartupNotify=false

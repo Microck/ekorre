@@ -1,0 +1,73 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "AGPL-3.0-only"
+repository = "https://github.com/Microck/ekorre"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+ekorre-core = { path = "crates/ekorre-core" }
+ekorre-net = { path = "crates/ekorre-net" }
+
+# Shared
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.24"
+uuid = { version = "1.30", features = ["v4", "serde"] }
+time = "0.3.55"
+zeroize = { version = "1.9.2", features = ["serde"] }
+percent-encoding = "2.3.2"
+maxminddb = "0.34.1"
+interprocess = "2.4.11"   # Without `tokio`, which would reach core and the UI. `ekorred` adds the feature.
+clap = { version = "4.6.10", features = ["derive"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+# Data plane. `tun` must resolve to the version tun2proxy uses.
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal", "process"] }
+tun2proxy = { version = "=0.8.10", default-features = false }
+tun = { version = "0.8.17", features = ["async"] }
+socket2 = "0.6"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls-platform-verifier = "0.7.1"
+hickory-proto = { version = "0.26.4", default-features = false, features = ["std"] }
+getrandom = "0.4.4"
+
+# Linux. `ekorre-net` invokes the `nft` program directly, so packages must depend on `nftables`.
+rtnetlink = "0.24.0"
+futures-util = "0.3"
+zbus = { version = "6.8", default-features = false, features = ["tokio"] }
+sd-notify = "0.5.0"
+
+# macOS
+pfctl = "0.7.0"
+system-configuration = "0.8.0"
+security-framework = "3"
+
+# Windows
+wfp = "0.3.0"
+windows = "0.62.2"
+windows-sys = "0.101.0"
+windows-service = "0.8.1"
+
+# UI
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+
+# Tests
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

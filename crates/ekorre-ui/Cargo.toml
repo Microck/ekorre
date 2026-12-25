@@ -1,0 +1,18 @@
+[package]
+name = "ekorre-ui"
+description = "Ekorre window and tray"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ekorre-core.workspace = true
+# The dialogs that pick a configuration file. The feature adds no crate.
+rune = { workspace = true, features = ["native-file-dialog"] }
+serde_json.workspace = true

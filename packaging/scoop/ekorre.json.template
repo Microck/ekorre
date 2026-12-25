@@ -1,0 +1,40 @@
+{
+  "version": "@VERSION@",
+  "description": "Route your whole computer through proxies you already own",
+  "homepage": "https://ekorre.micr.dev",
+  "license": "AGPL-3.0-only",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/Microck/ekorre/releases/download/v@VERSION@/ekorre-@VERSION@-windows-x64-portable.zip",
+      "hash": "@SHA256_WINDOWS_X64@"
+    },
+    "arm64": {
+      "url": "https://github.com/Microck/ekorre/releases/download/v@VERSION@/ekorre-@VERSION@-windows-arm64-portable.zip",
+      "hash": "@SHA256_WINDOWS_ARM64@"
+    }
+  },
+  "bin": [
+    "ekorre.exe",
+    "ekorre-nmh.exe",
+    "ekorred.exe"
+  ],
+  "shortcuts": [
+    ["ekorre-ui.exe", "Ekorre"]
+  ],
+  "notes": [
+    "Run install-service.ps1 from an elevated PowerShell prompt in the Ekorre install folder to install the background service."
+  ],
+  "checkver": {
+    "github": "https://github.com/Microck/ekorre"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/Microck/ekorre/releases/download/v$version/ekorre-$version-windows-x64-portable.zip"
+      },
+      "arm64": {
+        "url": "https://github.com/Microck/ekorre/releases/download/v$version/ekorre-$version-windows-arm64-portable.zip"
+      }
+    }
+  }
+}

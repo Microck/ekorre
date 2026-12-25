@@ -1,0 +1,28 @@
+# Build output
+/target/
+/dist/
+/dist-release/
+/extension/dist/
+/extension/node_modules/
+/extension/web-ext-artifacts/
+*.tsbuildinfo
+
+# Downloaded by scripts/fetch-geoip.sh. DB-IP publishes a new file every month.
+/data/geoip/
+
+# Secrets and signing material. The Chromium extension key must never be committed.
+.env
+.env.*
+*.pem
+*.p12
+*.key
+
+# State written by a development daemon
+/.dev-state/
+
+# Scratch and OS files
+/reports/
+/.tmp/
+*.log
+.DS_Store
+Thumbs.db

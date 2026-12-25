@@ -1,0 +1,835 @@
+/* Colours, sizes and fonts are variables that build.ts writes from assets/theme.json. */
+
+@font-face {
+  font-family: "Schibsted Grotesk";
+  src: url("fonts/schibsted-grotesk.woff2") format("woff2");
+  font-weight: 400 900;
+}
+
+@font-face {
+  font-family: CommitMono;
+  src: url("fonts/commit-mono.woff2") format("woff2");
+  font-weight: 400;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font: var(--type-body);
+  scrollbar-color: var(--border-strong) transparent;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+fieldset {
+  margin: 0;
+  padding: 0;
+}
+
+ul {
+  list-style: none;
+}
+
+fieldset {
+  min-width: 0;
+  border: 0;
+}
+
+:focus-visible {
+  outline: var(--border-width-focus) solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+a {
+  color: inherit;
+}
+
+/* Header */
+
+.bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: var(--size-header);
+  background: var(--bg-header);
+}
+
+.bar h1 {
+  flex: 1;
+  font: var(--type-heading);
+}
+
+.bar .wordmark {
+  flex: 1;
+  font: var(--type-wordmark);
+  letter-spacing: var(--tracking-wordmark);
+  text-transform: uppercase;
+}
+
+/* Icons take the colour of the text, because the files are only a mask. */
+
+.icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: var(--icon) center / contain no-repeat;
+}
+
+.gear {
+  --icon: url("icons/ui/gear.svg");
+}
+
+.chevron-left {
+  --icon: url("icons/ui/chevron-left.svg");
+}
+
+.chevron-right {
+  --icon: url("icons/ui/chevron-right.svg");
+}
+
+.search-icon {
+  --icon: url("icons/ui/search.svg");
+}
+
+.check {
+  --icon: url("icons/ui/check.svg");
+}
+
+.alert {
+  --icon: url("icons/ui/alert.svg");
+}
+
+.trash {
+  --icon: url("icons/ui/trash.svg");
+}
+
+/* Buttons */
+
+button {
+  min-height: var(--size-control);
+  padding: 0 var(--space-4);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: inherit;
+  font: var(--type-button);
+  cursor: pointer;
+}
+
+.icon-button {
+  display: grid;
+  place-items: center;
+  width: var(--size-control);
+  height: var(--size-control);
+  padding: 0;
+}
+
+.icon-button .icon {
+  width: var(--size-icon);
+  height: var(--size-icon);
+}
+
+.icon-button:hover {
+  background: var(--bg-header-hover);
+}
+
+.connect {
+  background: var(--action-connect-bg);
+  color: var(--action-connect-text);
+}
+
+.connect:hover {
+  background: var(--action-connect-bg-hover);
+}
+
+.connect:active {
+  background: var(--action-connect-bg-active);
+}
+
+.danger {
+  background: var(--action-danger-bg);
+  color: var(--action-danger-text);
+}
+
+.danger:hover {
+  background: var(--action-danger-bg-hover);
+}
+
+.danger:active {
+  background: var(--action-danger-bg-active);
+}
+
+.primary {
+  background: var(--action-primary-bg);
+  color: var(--action-primary-text);
+}
+
+.primary:hover {
+  background: var(--action-primary-bg-hover);
+}
+
+.primary:active {
+  background: var(--action-primary-bg-active);
+}
+
+.secondary {
+  border: var(--border-width-default) solid var(--action-secondary-border);
+  background: var(--action-secondary-bg);
+  color: var(--action-secondary-text);
+}
+
+.secondary:hover {
+  background: var(--action-secondary-bg-hover);
+}
+
+.secondary:active {
+  background: var(--action-secondary-bg-active);
+}
+
+/* The space on the left is as wide as the chevron, so the text stays in the middle. */
+.with-chevron {
+  position: relative;
+  padding: 0 40px;
+}
+
+.with-chevron .icon {
+  position: absolute;
+  top: calc(50% - 8px);
+  right: 12px;
+  color: var(--text-secondary);
+}
+
+/* Rows */
+
+.group {
+  display: grid;
+  gap: 1px;
+  border-radius: var(--radius-surface);
+  overflow: hidden;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--size-row);
+  padding: var(--space-2) var(--space-4);
+  background: var(--bg-raised);
+  font: var(--type-body-strong);
+}
+
+label.row {
+  justify-content: space-between;
+  cursor: pointer;
+}
+
+button.row {
+  border-radius: 0;
+  text-align: left;
+}
+
+:is(button, label).row:hover {
+  background: var(--bg-raised-hover);
+}
+
+/* The group cuts off anything outside a row. */
+.row:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Popup. Its size never changes: Chromium cuts a popup off at 600 px, and a new size makes it jump. */
+
+.popup {
+  width: 340px;
+  height: 540px;
+  overflow: hidden;
+}
+
+.view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.popup .bar {
+  height: 48px;
+  padding: 0 var(--space-1);
+}
+
+#home .bar {
+  gap: var(--space-2);
+  padding-left: var(--space-3);
+}
+
+#countries .bar {
+  gap: var(--space-1);
+}
+
+.squirrel {
+  width: 28px;
+  height: 28px;
+}
+
+.canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--map-ocean);
+}
+
+/* The state is not known yet. */
+body:has(.canvas:not([data-status])) #logo,
+.canvas:not([data-status]) .panel {
+  visibility: hidden;
+}
+
+/* 800 px square, with its centre on the pin. `mapViewBox` relies on that. */
+.map {
+  position: absolute;
+  top: -290px;
+  left: 50%;
+  width: 800px;
+  height: 800px;
+  margin-left: -400px;
+}
+
+.map [data-on] {
+  fill: var(--status-map);
+}
+
+/* Fades the map out towards the edges. */
+.canvas::after {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    400px 420px at 50% 25%,
+    transparent 45%,
+    color-mix(in oklab, var(--map-ocean) 45%, transparent) 75%,
+    var(--map-ocean)
+  );
+  content: "";
+}
+
+/* Every part of the pin is centred on one vertical line through this point. */
+.pin {
+  position: absolute;
+  z-index: 1;
+  top: 110px;
+  left: 50%;
+}
+
+.pin > * {
+  position: absolute;
+  border-radius: var(--radius-indicator);
+  translate: -50% -50%;
+}
+
+.halo {
+  width: 56px;
+  height: 56px;
+  background: color-mix(in oklab, var(--status-indicator) 25%, transparent);
+}
+
+.spot {
+  width: 16px;
+  height: 16px;
+  border: 3px solid var(--text-primary);
+  outline: 2px solid var(--bg-sunken);
+  background: var(--status-indicator);
+}
+
+[data-status="connecting"] .spot {
+  background: var(--bg-sunken);
+}
+
+.pin .tail {
+  top: -26px;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  background: var(--bg-sunken);
+  rotate: 45deg;
+}
+
+.disc {
+  top: -58px;
+  display: grid;
+  place-items: center;
+  width: var(--size-pin);
+  height: var(--size-pin);
+  background: var(--bg-sunken);
+  box-shadow:
+    inset 0 0 0 2px var(--bg-sunken),
+    inset 0 0 0 4.5px var(--status-indicator),
+    var(--elevation-pin);
+}
+
+.disc .squirrel {
+  width: 42px;
+  height: 42px;
+}
+
+.panel {
+  position: absolute;
+  z-index: 2;
+  inset: auto 12px 12px;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 24px);
+  padding: var(--space-4);
+  border: var(--border-width-default) solid var(--border-highlight);
+  border-radius: var(--radius-panel);
+  background: var(--bg-panel);
+  box-shadow: var(--elevation-panel);
+  backdrop-filter: blur(var(--elevation-blur));
+}
+
+/* Long text scrolls here, and the buttons below stay in view. */
+.words {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.state {
+  color: var(--status-title);
+  font: var(--type-status);
+  letter-spacing: var(--tracking-status);
+  text-transform: uppercase;
+}
+
+.place {
+  margin-top: 2px;
+  font: var(--type-title);
+  letter-spacing: var(--tracking-title);
+}
+
+.address {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font: var(--type-label);
+}
+
+.address.endpoint {
+  font: var(--type-mono);
+}
+
+.sentences p {
+  margin-top: var(--space-1);
+  font: var(--type-label);
+}
+
+[data-tone="quiet"] {
+  color: var(--text-secondary);
+}
+
+[data-tone="warning"] {
+  color: var(--warning-text);
+}
+
+.actions {
+  display: grid;
+  flex: none;
+  gap: var(--space-2);
+  padding-top: var(--space-4);
+}
+
+.pair {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.pair button {
+  flex: 1;
+}
+
+.pair:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+/* The list of countries in the popup */
+
+.picker {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--size-control);
+  margin: var(--space-3) var(--space-3) 0;
+  padding: 0 var(--space-3);
+  border: var(--border-width-default) solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-sunken);
+  color: var(--text-tertiary);
+}
+
+.search:focus-within {
+  outline: var(--border-width-focus) solid var(--border-focus);
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--text-primary);
+  font: var(--type-body);
+}
+
+.list {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-3) 0 var(--space-3) var(--space-3);
+  overflow: hidden auto;
+  scrollbar-width: thin;
+}
+/* As wide as the search box, with or without a scrollbar, which lies in the margin. */
+.list > * {
+  width: calc(340px - 2 * var(--space-3));
+}
+
+.list h2 {
+  padding: var(--space-3) 0 var(--space-2);
+  font: var(--type-body-strong);
+}
+
+.list section:first-child h2 {
+  padding-top: 0;
+}
+
+.entry {
+  min-height: 44px;
+}
+
+.entry[aria-current] {
+  color: var(--success-text);
+}
+
+/* A long name wraps before the address loses its end, which tells two proxies apart. */
+.entry .note {
+  flex: none;
+  max-width: 60%;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font: var(--type-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.empty {
+  color: var(--text-secondary);
+}
+
+.credit {
+  flex: none;
+  padding: 10px var(--space-4);
+  border-top: var(--border-width-default) solid var(--border-separator);
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+.credit a:not(:hover, :focus-visible) {
+  text-decoration: none;
+}
+
+/* Options */
+
+.options .bar {
+  gap: var(--space-2);
+  /* In line with the column below. */
+  padding: 0 max(var(--space-4), calc((100% - 720px) / 2 + var(--space-4)));
+}
+
+.options .bar .squirrel {
+  width: 32px;
+  height: 32px;
+}
+
+.options main {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: var(--space-8) var(--space-4) var(--space-10);
+}
+
+.options h1 {
+  font: var(--type-title);
+  letter-spacing: var(--tracking-title);
+}
+
+.options h2 {
+  font: var(--type-heading);
+}
+
+.options h3 {
+  margin-bottom: var(--space-2);
+  font: var(--type-body-strong);
+}
+
+.options section {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-8);
+}
+
+form {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.options form > button {
+  justify-self: start;
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.fields .field {
+  flex: 1 1 200px;
+}
+
+/* The gap around an empty row would show. */
+.fields:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.caption {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+.lines {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.name.endpoint {
+  font: var(--type-mono);
+}
+
+#sources .secondary {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+#preview .row {
+  background: var(--bg-surface);
+}
+
+.ready > .icon {
+  color: var(--success-text);
+}
+
+.skipped > .icon,
+.skipped .caption {
+  color: var(--warning-text);
+}
+
+.result {
+  font: var(--type-label);
+}
+
+.problem {
+  color: var(--danger-text);
+  font: var(--type-label);
+}
+
+.panel .problem {
+  margin-top: var(--space-2);
+}
+
+:is(.place, .address, .note, .result, .problem, #ports):empty {
+  display: none;
+}
+
+/* Fields */
+
+.field {
+  display: grid;
+  gap: 6px;
+  font: var(--type-label);
+}
+
+legend {
+  padding: 0 0 6px;
+  font: var(--type-label);
+}
+
+.field :is(input, select, textarea) {
+  width: 100%;
+  min-height: var(--size-control);
+  padding: 10px var(--space-3);
+  border: var(--border-width-default) solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-sunken);
+  color: var(--text-primary);
+  font: var(--type-body);
+}
+
+.field select {
+  /* The browser adds 4 px of its own. */
+  padding: 0 var(--space-2);
+}
+
+.field textarea {
+  font: var(--type-mono);
+  resize: vertical;
+}
+
+.field [aria-invalid="true"] {
+  border-color: var(--danger-indicator);
+}
+
+::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+
+[role="switch"],
+.row [type="radio"] {
+  flex: none;
+  margin: 0;
+  border: var(--border-width-default) solid var(--border-strong);
+  background: var(--bg-sunken);
+  appearance: none;
+  cursor: inherit;
+}
+
+[role="switch"] {
+  width: 40px;
+  height: 24px;
+  padding: 3px;
+  border-radius: 12px;
+}
+
+[role="switch"]::before {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-indicator);
+  background: var(--text-secondary);
+  content: "";
+}
+
+[role="switch"]:checked {
+  background: var(--success-solid);
+}
+
+[role="switch"]:checked::before {
+  margin-left: auto;
+  background: var(--success-on-solid);
+}
+
+[role="switch"]:disabled {
+  opacity: 0.5;
+}
+
+.row:has(:disabled) {
+  background: var(--bg-surface);
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.row [type="radio"] {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-indicator);
+}
+
+.row [type="radio"]:checked {
+  border: 2px solid var(--accent-text);
+  background: radial-gradient(circle, var(--accent-text) 5px, transparent 5.5px);
+}
+
+.segments div {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  height: var(--size-control);
+  padding: 3px;
+  border: var(--border-width-default) solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-sunken);
+}
+
+.segments label {
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  font: var(--type-label);
+  cursor: pointer;
+}
+
+.segments input {
+  position: absolute;
+  opacity: 0;
+}
+
+.segments label:hover {
+  color: var(--text-primary);
+}
+
+.segments label:has(:checked) {
+  background: var(--action-secondary-bg);
+  color: var(--action-secondary-text);
+}
+
+.segments label:has(:focus-visible) {
+  outline: var(--border-width-focus) solid var(--border-focus);
+}
+
+/* High contrast replaces every background, and these parts are nothing else. */
+@media (forced-colors: active) {
+  .icon {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  [role="switch"],
+  .row [type="radio"],
+  .segments input {
+    position: static;
+    opacity: 1;
+    appearance: auto;
+  }
+}

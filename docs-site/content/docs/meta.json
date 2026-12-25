@@ -1,0 +1,13 @@
+{
+  "title": "Ekorre",
+  "pages": [
+    "index",
+    "quickstart",
+    "---Guides---",
+    "...guides",
+    "---Reference---",
+    "...reference",
+    "---Architecture and security---",
+    "...concepts"
+  ]
+}

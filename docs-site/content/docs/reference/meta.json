@@ -1,0 +1,9 @@
+{
+  "title": "Reference",
+  "pages": [
+    "cli",
+    "provider-templates",
+    "settings-and-config",
+    "native-messaging"
+  ]
+}

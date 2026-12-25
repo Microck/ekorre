@@ -1,0 +1,262 @@
+//! Chooses the proxy for a country, and remembers which ones worked.
+
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
+
+use ekorre_core::{CountryCode, ProbeReport, ProxySource, SessionMode, SessionToken, SourceId};
+
+/// A proxy that failed goes to the end of the line for this long.
+const FAILURE_MEMORY: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Default)]
+pub struct Picker {
+    /// By country too, because one account can serve one country and fail for another.
+    health: HashMap<(SourceId, CountryCode), Health>,
+    /// Failed in this attempt.
+    tried: HashSet<SourceId>,
+    held: Option<Held>,
+}
+
+#[derive(Default)]
+struct Health {
+    failed_at: Option<Instant>,
+    worked_at: Option<Instant>,
+}
+
+/// The proxy that this connection must keep, also across retries: a sticky account, because the
+/// user wants one address, or any proxy while failover is off.
+struct Held {
+    source: SourceId,
+    country: CountryCode,
+    token: SessionToken,
+}
+
+impl Picker {
+    /// The user asked for a country. A sticky session goes on when the country stays the same.
+    pub fn start(&mut self, country: CountryCode, sources: &[ProxySource]) {
+        let keeps = self.held.as_ref().is_some_and(|held| {
+            held.country == country
+                && sources
+                    .iter()
+                    .any(|source| source.id() == held.source && is_sticky(source))
+        });
+        if !keeps {
+            self.held = None;
+        }
+    }
+
+    /// The user disconnected, which ends a sticky session.
+    pub fn end(&mut self) {
+        self.held = None;
+    }
+
+    /// A new attempt may try every proxy again.
+    pub fn new_attempt(&mut self) {
+        self.tried.clear();
+    }
+
+    /// The next proxy for this connection and the token for its session. Never one of another
+    /// country, and `None` when nothing is left to try.
+    pub fn pick<'a>(
+        &mut self,
+        country: CountryCode,
+        sources: &'a [ProxySource],
+        probes: &HashMap<SourceId, ProbeReport>,
+        failover: bool,
+    ) -> Option<(&'a ProxySource, SessionToken)> {
+        if let Some(held) = self.held.as_ref().filter(|held| held.country == country)
+            && let Some(source) = sources.iter().find(|source| source.id() == held.source)
+        {
+            let may_try = !self.tried.contains(&held.source);
+            return may_try.then(|| (source, held.token.clone()));
+        }
+        let source = self
+            .in_order(country, sources, probes)
+            .into_iter()
+            .find(|source| !self.tried.contains(&source.id()))?;
+        let token = SessionToken::random();
+        self.held = (is_sticky(source) || !failover).then(|| Held {
+            source: source.id(),
+            country,
+            token: token.clone(),
+        });
+        Some((source, token))
+    }
+
+    /// Every proxy for a country, the best one first: without a recent failure, and then the one
+    /// that worked last.
+    pub fn in_order<'a>(
+        &self,
+        country: CountryCode,
+        sources: &'a [ProxySource],
+        probes: &HashMap<SourceId, ProbeReport>,
+    ) -> Vec<&'a ProxySource> {
+        let mut candidates: Vec<_> = sources
+            .iter()
+            .filter(|source| {
+                source
+                    .countries(probes.get(&source.id()))
+                    .contains(&country)
+            })
+            .collect();
+        candidates.sort_by_key(|source| {
+            let health = self.health.get(&(source.id(), country));
+            let failed_at = health.and_then(|health| health.failed_at);
+            (
+                failed_at.is_some_and(|at| at.elapsed() < FAILURE_MEMORY),
+                Reverse(health.and_then(|health| health.worked_at)),
+            )
+        });
+        candidates
+    }
+
+    pub fn failed(&mut self, source: SourceId, country: CountryCode) {
+        self.tried.insert(source);
+        let health = self.health.entry((source, country)).or_default();
+        health.failed_at = Some(Instant::now());
+    }
+
+    pub fn worked(&mut self, source: SourceId, country: CountryCode) {
+        self.health.insert(
+            (source, country),
+            Health {
+                failed_at: None,
+                worked_at: Some(Instant::now()),
+            },
+        );
+    }
+}
+
+fn is_sticky(source: &ProxySource) -> bool {
+    matches!(source, ProxySource::Account(account) if account.spec.session == SessionMode::Sticky)
+}
+
+#[cfg(test)]
+mod tests {
+    use ekorre_core::{AccountSpec, ProviderAccount, Scheme, StaticProxy, provider_presets};
+
+    use super::*;
+
+    fn sweden() -> CountryCode {
+        "SE".parse().unwrap()
+    }
+
+    fn proxy(country: &str) -> ProxySource {
+        ProxySource::Static(StaticProxy {
+            id: SourceId::random(),
+            scheme: Scheme::Http,
+            host: "192.0.2.1".into(),
+            port: 8080,
+            username: None,
+            country: Some(country.parse().unwrap()),
+        })
+    }
+
+    fn sticky_account() -> ProxySource {
+        ProxySource::Account(ProviderAccount {
+            id: SourceId::random(),
+            spec: AccountSpec {
+                template: provider_presets().remove(0),
+                scheme: Scheme::Http,
+                username: "alice".into(),
+                port: None,
+                countries: vec![sweden(), "DE".parse().unwrap()],
+                session: SessionMode::Sticky,
+            },
+        })
+    }
+
+    struct Bench {
+        picker: Picker,
+        sources: Vec<ProxySource>,
+        failover: bool,
+    }
+
+    impl Bench {
+        fn new(sources: Vec<ProxySource>, failover: bool) -> Self {
+            Self {
+                picker: Picker::default(),
+                sources,
+                failover,
+            }
+        }
+
+        fn pick(&mut self, country: &str) -> Option<(SourceId, SessionToken)> {
+            let country = country.parse().unwrap();
+            self.picker
+                .pick(country, &self.sources, &HashMap::new(), self.failover)
+                .map(|(source, token)| (source.id(), token))
+        }
+
+        fn pick_id(&mut self) -> Option<SourceId> {
+            self.pick("SE").map(|(id, _)| id)
+        }
+    }
+
+    #[test]
+    fn failover_tries_each_proxy_of_the_country_once() {
+        let mut bench = Bench::new(vec![proxy("SE"), proxy("DE"), proxy("SE")], true);
+        let ids: Vec<_> = bench.sources.iter().map(ProxySource::id).collect();
+        assert_eq!(bench.pick_id(), Some(ids[0]));
+        bench.picker.failed(ids[0], sweden());
+        assert_eq!(bench.pick_id(), Some(ids[2]), "never the German one");
+        bench.picker.failed(ids[2], sweden());
+        assert_eq!(bench.pick_id(), None);
+        bench.picker.new_attempt();
+        assert!(bench.pick_id().is_some(), "a retry starts over");
+    }
+
+    #[test]
+    fn the_last_one_that_worked_comes_first() {
+        let mut bench = Bench::new(vec![proxy("SE"), proxy("SE"), proxy("SE")], true);
+        let ids: Vec<_> = bench.sources.iter().map(ProxySource::id).collect();
+        bench.picker.failed(ids[0], sweden());
+        bench.picker.worked(ids[2], sweden());
+        let order = bench
+            .picker
+            .in_order(sweden(), &bench.sources, &HashMap::new());
+        let order: Vec<_> = order.into_iter().map(ProxySource::id).collect();
+        assert_eq!(order, [ids[2], ids[1], ids[0]]);
+    }
+
+    #[test]
+    fn a_sticky_account_is_kept_with_its_session() {
+        let mut bench = Bench::new(vec![sticky_account(), proxy("SE")], true);
+        let (account, token) = bench.pick("SE").unwrap();
+        assert_eq!(account, bench.sources[0].id());
+        bench.picker.failed(account, sweden());
+        assert_eq!(bench.pick_id(), None, "no other proxy takes over");
+        bench.picker.new_attempt();
+        let sources = bench.sources.clone();
+        bench.picker.start(sweden(), &sources);
+        assert_eq!(bench.pick("SE"), Some((account, token.clone())));
+
+        let germany = "DE".parse().unwrap();
+        bench.picker.start(germany, &sources);
+        assert_ne!(
+            bench.pick("DE").unwrap().1,
+            token,
+            "a new country, a new session"
+        );
+        bench.picker.end();
+        assert_ne!(bench.pick("DE").unwrap().1, token);
+    }
+
+    #[test]
+    fn without_failover_a_retry_stays_with_the_same_proxy() {
+        let mut bench = Bench::new(vec![proxy("SE"), proxy("SE")], false);
+        let first = bench.pick_id().unwrap();
+        bench.picker.failed(first, sweden());
+        assert_eq!(bench.pick_id(), None);
+        bench.picker.new_attempt();
+        assert_eq!(bench.pick_id(), Some(first));
+        // The user presses connect again, and the healthy one gets its turn.
+        let sources = bench.sources.clone();
+        bench.picker.start(sweden(), &sources);
+        bench.picker.new_attempt();
+        assert_ne!(bench.pick_id(), Some(first));
+    }
+}

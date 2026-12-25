@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.micr.ekorre</id>
+  <name>Ekorre</name>
+  <summary>Route your whole computer through proxies you already own</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <developer id="dev.micr">
+    <name>Microck</name>
+  </developer>
+  <description>
+    <p>
+      Ekorre puts a country picker and fail-closed firewall kill switch on top of your own HTTP,
+      HTTPS, SOCKS4a, and SOCKS5 proxies, paired with a companion browser extension.
+    </p>
+  </description>
+  <launchable type="desktop-id">dev.micr.ekorre.desktop</launchable>
+  <url type="homepage">https://ekorre.micr.dev</url>
+  <url type="bugtracker">https://github.com/Microck/ekorre/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-25"/>
+  </releases>
+</component>

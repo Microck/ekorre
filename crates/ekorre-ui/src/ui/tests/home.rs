@@ -1,0 +1,420 @@
+//! The main view: the panel, its buttons, the map and the details.
+
+use super::*;
+use crate::tray;
+
+#[test]
+fn the_buttons_of_the_main_view_stay_inside_the_smallest_window() {
+    for (name, _) in SCENES {
+        let window = open(name, NARROW);
+        if window.state.page().is_some() {
+            continue;
+        }
+        let elements = window.elements();
+        let rect = |wanted: &str| {
+            elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(wanted))
+                .map(|element| element.rect)
+        };
+        let last = if window.state.confirm.is_some() {
+            "confirm-no"
+        } else {
+            "main-action"
+        };
+        let [_, top, _, height] = rect(last).unwrap();
+        assert!(top + height <= NARROW.1, "{name}: {last} ends below");
+        // The panel never grows over the header.
+        let [_, canvas, ..] = rect("canvas").unwrap();
+        let [_, panel, ..] = rect("panel").unwrap();
+        assert!(panel >= canvas, "{name}: the panel starts at {panel}");
+        // Enough to read and scroll the rest: the state, and what it means.
+        let [_, _, _, scroll] = rect("scroll").unwrap();
+        let [_, _, _, status] = rect("status").unwrap();
+        let wanted = status.min(80.0);
+        assert!(scroll >= wanted, "{name}: only {scroll} left to scroll");
+    }
+}
+
+/// A missing kill switch, a block and direct traffic are not details.
+#[test]
+fn what_is_not_safe_is_in_view_without_opening_or_scrolling_anything() {
+    for (name, sentence) in [
+        ("system-proxy", "There is no kill switch."),
+        ("disconnected", "Traffic leaves this device directly."),
+        ("blocked", "No internet traffic leaves this device."),
+        ("system-proxy-failed", "Other apps go online directly."),
+        ("error", "Traffic may leave this device directly."),
+        ("offline", "so protection status is unknown."),
+        ("closed", "closed the connection unexpectedly"),
+        (
+            "system-proxy-connecting",
+            "Apps may connect directly until the system proxy is ready.",
+        ),
+        ("signing-in", "leave this device directly for"),
+    ] {
+        let window = open(name, NORMAL);
+        assert!(!window.state.details_open, "{name}");
+        let elements = window.elements();
+        let said = elements.iter().find(|element| {
+            let text = element.text.as_deref();
+            text.is_some_and(|text| text.contains(sentence))
+        });
+        let [_, top, _, height] = said.unwrap_or_else(|| panic!("{name}: no {sentence}")).rect;
+        let [_, scroll_top, _, scroll_height] = element(&window, "scroll").rect;
+        assert!(top >= scroll_top, "{name}");
+        assert!(top + height <= scroll_top + scroll_height + 0.5, "{name}");
+    }
+}
+
+/// The drawing itself is tested in `map.rs`. This is the way from the state to the map.
+#[test]
+fn the_map_follows_the_state_and_not_the_drawer() {
+    let mut window = open("connected", NORMAL);
+    assert!(window.find("map").is_none());
+    wait_for_map(&mut window);
+    let size = crate::map::MAP_SIZE;
+    let [x, _, width, height] = element(&window, "map").rect;
+    assert_eq!((width, height), (size, size));
+    // The pin is in the middle of the window, and so is its country.
+    assert_eq!(x + width / 2.0, NORMAL.0 / 2.0);
+    assert!(window.find("pin").is_some());
+
+    let map = window.state.maps.shown().unwrap().id();
+    window.click("details");
+    for _ in 0..20 {
+        window.frame(0.02);
+        window.update(|state, tx| assert!(!poll(state, 0.0, tx)));
+    }
+    assert_eq!(window.state.maps.shown().unwrap().id(), map);
+
+    // Without a country there is no place to stand on.
+    assert!(open("empty", NORMAL).find("pin").is_none());
+    assert!(open("offline", NORMAL).find("pin").is_none());
+}
+
+#[test]
+fn the_details_open_and_close_in_place() {
+    let mut window = open("connected", NORMAL);
+    let height = |window: &Window| element(window, "drawer").rect[3];
+    let bottom = |window: &Window| {
+        let [_, top, _, height] = element(window, "panel").rect;
+        top + height
+    };
+    assert_eq!(height(&window), 0.0);
+    assert!(has_state(&window, "details", "collapsed"));
+    let floor = bottom(&window);
+
+    window.click("details");
+    window.frame(0.0);
+    assert!(has_state(&window, "details", "expanded"));
+    window.frame(0.05);
+    let halfway = height(&window);
+    window.frame(0.5);
+    let open = height(&window);
+    assert!(0.0 < halfway && halfway < open, "{halfway} of {open}");
+    // The buttons do not move under the pointer.
+    assert_eq!(bottom(&window), floor);
+
+    window.click("details");
+    window.frame(0.5);
+    window.frame(0.0);
+    assert_eq!(height(&window), 0.0);
+}
+
+/// Tab would otherwise go through controls that nobody can see.
+#[test]
+fn nothing_in_the_closed_drawer_can_be_reached() {
+    let mut window = open("connected-unchecked", NORMAL);
+    window.update(|state, _| state.details_open = false);
+    window.frame(0.0);
+    for _ in 0..12 {
+        key(&mut window, Key::Tab);
+        assert_ne!(focused(&window).as_deref(), Some("check-active"));
+    }
+    window.update(|state, _| state.details_open = true);
+    window.frame(0.0);
+    scroll_and_click(&mut window, "check-active");
+    assert!(window.state.is_busy(&Task::Probe(id(3))));
+    assert!(words(&window).contains("Checking"));
+}
+
+/// The exit check reports the address a moment after connecting. That is no reason to close what
+/// the user has just opened, but the end of the connection is.
+#[test]
+fn the_details_close_with_their_connection() {
+    let mut window = open("connected-details", NORMAL);
+    let mut same = window.state.online().unwrap().status.state.clone();
+    if let TunnelState::Connected { exit, .. } = &mut same {
+        *exit = None;
+    }
+    status(&mut window, same);
+    assert!(window.state.details_open);
+    assert!(words(&window).contains("Exit address not checked yet"));
+
+    status(&mut window, blocked(Mode::Tunnel, timeout(), None));
+    assert!(!window.state.details_open);
+}
+
+#[test]
+fn a_new_state_scrolls_its_banner_into_view() {
+    let mut window = open("connected-details", NARROW);
+    window.update(|_, tx| tx.scroll_into_view("usage"));
+    window.frame(0.0);
+    let top = |window: &Window| {
+        let elements = window.elements();
+        let banner = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("status"));
+        banner.unwrap().rect[1] - element(window, "scroll").rect[1]
+    };
+    assert!(top(&window) < 0.0);
+    status(&mut window, idle(false));
+    assert!(top(&window) >= 0.0);
+}
+
+#[test]
+fn the_main_view_shows_what_the_daemon_reports() {
+    let window = open("connected-details", NORMAL);
+    let text = words(&window);
+    for expected in [
+        "Connected",
+        "Sweden",
+        "All internet traffic goes through your proxy.",
+        "203.0.113.7:8080",
+        "198.51.100.24, Sweden",
+        "UDP not carried",
+        "2.1 GB of 5.0 GB",
+        "120.0 MB this session. Estimates only. Your provider's meter decides billing.",
+    ] {
+        assert!(text.contains(expected), "{expected} is not in:\n{text}");
+    }
+
+    let text = words(&open("connected-ports", NORMAL));
+    assert!(text.contains("Provider blocks ports 25 and 993."));
+    assert!(text.contains("Tailscale is active too."));
+    assert!(text.contains("84% of monthly data cap used."));
+    assert!(text.contains("Estimated monthly cost: 12.60."), "{text}");
+
+    let text = words(&open("system-proxy", NORMAL));
+    assert!(text.contains("Apps may bypass this. There is no kill switch."));
+    assert!(!text.contains("All internet traffic goes"));
+
+    let text = words(&open("connected-disputed", NORMAL));
+    assert!(text.contains("198.51.100.24, looks like Belgium"));
+}
+
+/// Only one sentence fits below the header. The others must not get lost.
+#[test]
+fn each_warning_shows_once() {
+    let mut window = open("connected-ports", NORMAL);
+    let warnings = [
+        "Tailscale is active too.",
+        "Provider blocks ports 25 and 993",
+        "84% of monthly data cap used.",
+    ];
+    let strip = |window: &Window| {
+        let elements = window.elements();
+        let at = elements
+            .iter()
+            .position(|e| e.key.as_deref() == Some("notice"));
+        let after = &elements[at.unwrap()..];
+        after
+            .iter()
+            .find_map(|element| element.text.clone())
+            .unwrap()
+    };
+    for warning in warnings {
+        assert_eq!(words(&window).matches(warning).count(), 1, "{warning}");
+    }
+    assert!(strip(&window).contains(warnings[0]));
+
+    // The result of an action comes first, and the warning moves to the details.
+    window.update(|state, tx| state.fail("The check did not finish.".to_owned(), tx));
+    window.frame(0.0);
+    assert_eq!(strip(&window), "The check did not finish.");
+    for warning in warnings {
+        assert_eq!(words(&window).matches(warning).count(), 1, "{warning}");
+    }
+}
+
+#[test]
+fn each_state_offers_its_own_buttons() {
+    let labels = |name: &str| -> Vec<String> {
+        let window = open(name, NORMAL);
+        let elements = window.elements();
+        let keys = [
+            "sign-in",
+            "open-countries",
+            "reconnect",
+            "main-action",
+            "disconnect",
+        ];
+        keys.iter()
+            .filter_map(|key| elements.iter().find(|e| e.key.as_deref() == Some(*key)))
+            .filter_map(|element| element.label.clone())
+            .collect()
+    };
+    let sign_in = "Sign in to Wi-Fi";
+    let switch = "Switch country";
+    for (name, expected) in [
+        ("connected", &[switch, "Reconnect", "Disconnect"][..]),
+        ("system-proxy", &[switch, "Reconnect", "Disconnect"]),
+        ("connecting", &[switch, "Cancel"]),
+        ("system-proxy-connecting", &[switch, "Cancel"]),
+        ("disconnected", &[switch, "Connect"]),
+        ("blocked-while-disconnected", &[switch, "Connect"]),
+        ("blocked", &[sign_in, switch, "Try again", "Disconnect"]),
+        ("blocked-cap", &[switch, "Change data cap", "Disconnect"]),
+        ("blocked-no-proxy", &[switch, "Disconnect"]),
+        ("signing-in", &["Reconnect now", "Disconnect"]),
+        ("system-proxy-failed", &[switch, "Try again", "Disconnect"]),
+        ("error", &["Try again", "Disconnect"]),
+        ("error-config", &["Disconnect"]),
+        ("disconnecting", &["Disconnect"]),
+        ("empty", &["Add proxies"]),
+        ("offline", &["Try again"]),
+    ] {
+        assert_eq!(labels(name), expected, "{name}");
+    }
+    assert!(element(&open("disconnecting", NORMAL), "main-action").disabled);
+}
+
+#[test]
+fn reconnect_connects_to_the_same_country_again() {
+    let mut window = open("connected", NORMAL);
+    window.click("reconnect");
+    assert!(window.state.is_busy(&Task::Connect));
+    assert_eq!(window.state.chosen, Some(country("SE")));
+    // Until the daemon answers, a second press would only race the first.
+    window.frame(0.0);
+    assert!(element(&window, "reconnect").disabled);
+    assert!(element(&window, "main-action").disabled);
+}
+
+#[test]
+fn nothing_of_a_connection_stays_after_the_daemon_has_gone() {
+    let mut window = open("connected", NORMAL);
+    apply(&mut window, Update::Offline(Problem::NotRunning));
+    let text = words(&window);
+    assert!(text.contains("The Ekorre service is not running"));
+    assert!(text.contains("so protection status is unknown."));
+    for gone in ["Connected", "Sweden", "198.51.100.24", "GB"] {
+        assert!(!text.contains(gone), "{gone} is still in:\n{text}");
+    }
+    assert_eq!(tray::view(&window.state).mark, TrayMark::Off);
+
+    window.click("main-action");
+    assert!(matches!(window.state.daemon, Daemon::Starting));
+}
+
+#[test]
+fn connecting_waits_for_the_daemon_before_it_offers_cancel() {
+    let mut window = open("disconnected", NORMAL);
+    window.click("main-action");
+    assert!(window.state.is_waiting());
+    assert!(window.state.is_busy(&Task::Connect));
+    // Still "Disconnected": the window reports the daemon, not the press.
+    assert!(words(&window).contains("Disconnected"));
+
+    status(
+        &mut window,
+        connecting(Mode::Tunnel, ConnectStage::Blocking),
+    );
+    assert!(!window.state.is_waiting());
+    assert!(words(&window).contains("Cancel"));
+    window.click("main-action");
+    assert!(window.state.is_busy(&Task::Disconnect));
+}
+
+/// The reply to "Connect" can come after a "Cancel" that the user pressed in the meantime.
+#[test]
+fn a_late_answer_does_not_free_the_buttons_for_a_newer_press() {
+    let mut window = open("disconnected", NORMAL);
+    window.click("main-action");
+    status(
+        &mut window,
+        connecting(Mode::Tunnel, ConnectStage::Blocking),
+    );
+    window.click("main-action");
+    window.frame(0.0);
+    assert!(element(&window, "main-action").disabled);
+
+    apply(&mut window, Update::Reply(Task::Connect, Ok(Reply::Done)));
+    assert!(window.state.is_waiting());
+    assert!(element(&window, "main-action").disabled);
+
+    apply(
+        &mut window,
+        Update::Reply(Task::Disconnect, Ok(Reply::Done)),
+    );
+    assert!(!window.state.is_waiting());
+    assert!(!element(&window, "main-action").disabled);
+}
+
+/// Otherwise the button would stay off after a request that changes nothing.
+#[test]
+fn an_answer_without_a_new_state_frees_the_button() {
+    let mut window = open("disconnected", NORMAL);
+    window.click("main-action");
+    apply(
+        &mut window,
+        Update::Reply(
+            Task::Connect,
+            Err("No proxy is set up for Sweden.".to_owned()),
+        ),
+    );
+    assert!(!window.state.is_waiting());
+    assert!(words(&window).contains("Could not connect. No proxy is set up for Sweden."));
+}
+
+/// Every control that can be pressed is a Tab stop, in the order on screen.
+#[test]
+fn tab_reaches_every_control_of_the_main_view() {
+    for (name, _) in SCENES {
+        let mut window = open(name, NORMAL);
+        if window.state.page().is_some() {
+            continue;
+        }
+        let elements = window.elements();
+        let wanted: Vec<String> = elements
+            .iter()
+            .filter(|element| element.role == "button" && !element.disabled && !element.inert)
+            .filter_map(|element| element.key.clone())
+            .collect();
+        let mut stops = Vec::new();
+        for _ in 0..wanted.len() {
+            key(&mut window, Key::Tab);
+            stops.extend(focused(&window));
+        }
+        stops.sort();
+        let mut wanted = wanted;
+        wanted.sort();
+        assert_eq!(stops, wanted, "{name}");
+    }
+}
+
+#[test]
+fn opening_the_network_needs_an_answer_first() {
+    let mut window = open("blocked", NORMAL);
+    window.click("sign-in");
+    assert_eq!(window.state.confirm, Some(Confirm::SignIn));
+    assert!(!window.state.is_busy(&Task::SignIn));
+    assert!(words(&window).contains("bypass your proxy"));
+    assert_eq!(focused(&window).as_deref(), Some("confirm-no"));
+
+    key(&mut window, Key::Escape);
+    assert_eq!(window.state.confirm, None);
+
+    window.click("sign-in");
+    window.click("confirm-yes");
+    assert!(window.state.is_busy(&Task::SignIn));
+}
+
+/// The question is about the block on screen. It must not stay for the next state.
+#[test]
+fn a_new_state_withdraws_the_question() {
+    let mut window = open("sign-in-question", NORMAL);
+    status(&mut window, idle(false));
+    assert_eq!(window.state.confirm, None);
+}

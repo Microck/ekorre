@@ -1,0 +1,170 @@
+---
+title: Native messaging
+description: Native messaging framing, size limits, request and event schemas, and browser manifest locations.
+---
+
+Protocol and manifest reference for `ekorre-nmh`, the native messaging host that connects the Ekorre browser extension to `ekorred`.
+
+## Host identity, framing, and limits
+
+| Property | Value |
+| --- | --- |
+| Native messaging host name | `dev.micr.ekorre` |
+| Manifest `type` | `stdio` |
+| Protocol version (`NMH_PROTOCOL_VERSION`) | `1` |
+| Built-in Chromium extension ID | `leeikoohafhcndfghgilapfkkdagofgi` (`chrome-extension://leeikoohafhcndfghgilapfkkdagofgi/`) |
+| Built-in Firefox add-on ID | `ekorre@micr.dev` |
+| Wire framing | 32-bit unsigned integer length prefix in native byte order (little endian on all supported platforms), followed by UTF-8 JSON bytes |
+| Max incoming message (extension to host) | `65,536` bytes (`64 KiB`) |
+| Max outgoing message (host to extension) | `1,000,000` bytes (`1 MB`) |
+
+`ekorre-nmh` validates the launching browser's extension ID against the built-in IDs and any extra IDs in installed manifests before reading stdin.
+
+Chromium passes the extension origin as its first argument. Firefox passes the manifest path followed by the add-on ID.
+
+Every incoming request type enforces `deny_unknown_fields`, including `list_countries`. `ekorre-nmh` exposes no commands to connect, disconnect, import proxies, modify settings, or read upstream proxy passwords.
+
+### Frame errors
+
+`read_message` and `write_message` return `FrameError` for transport failures:
+
+- `TooLong`: incoming message exceeds `65,536` bytes or outgoing message exceeds `1,000,000` bytes.
+- `Truncated`: EOF occurred inside the 4-byte length prefix or JSON body.
+- `Malformed`: invalid JSON, reporting only `line` and `column` so no payload content leaks to browser stderr logs.
+- `Io`: underlying pipe I/O failure.
+
+## Extension messages
+
+The extension sends `ExtensionMessage` objects: `{"id": <u64>, "request": <ExtensionRequest>}`.
+
+| Request `type` | Fields | Purpose |
+| --- | --- | --- |
+| `hello` | `protocol: u32` | Must be the first message. Opens an IPC session to `ekorred`, subscribes to status and lease events, and returns `welcome`. Sending `hello` again closes any prior session and its leases. |
+| `list_countries` | *(none)* | Lists configured two-letter country codes from `ekorred` (omits sources without a country). |
+| `open_lease` | `country: CountryCode` | Opens a loopback proxy listener on `127.0.0.1` for `country` with random per-lease credentials. |
+| `close_lease` | `lease: Uuid` | Closes the named lease and releases its loopback port. |
+
+```json title="Example extension requests"
+{"id":1,"request":{"type":"hello","protocol":1}}
+{"id":2,"request":{"type":"list_countries"}}
+{"id":3,"request":{"type":"open_lease","country":"DE"}}
+{"id":4,"request":{"type":"close_lease","lease":"0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11"}}
+```
+
+## Host messages
+
+`ekorre-nmh` writes `HostMessage` objects with `"kind": "response"` or `"kind": "event"`.
+
+### Responses
+
+A response has the shape `{"kind": "response", "id": <u64>, "outcome": {"ok": <HostResponse>} | {"error": <IpcError>}}`.
+
+| Response `type` | Fields | Description |
+| --- | --- | --- |
+| `welcome` | `protocol: u32`, `desktop: DesktopStatus` | Confirms protocol version `1` and reports the current desktop tunnel status. |
+| `countries` | `countries: Array<CountryCode>` | Available uppercase two-letter country codes. |
+| `lease` | `lease: Lease` | Loopback endpoint (`id`, `country`, `host`, `port`, `username`, `password`). Speaks both HTTP and SOCKS5 on that port and requires the lease login. |
+| `done` | *(none)* | Confirms `close_lease`. |
+
+### Events
+
+An event has the shape `{"kind": "event", "event": <HostEvent>}`. Events start only after the `welcome` response.
+
+| Event `type` | Fields | Description |
+| --- | --- | --- |
+| `desktop_changed` | `desktop: DesktopStatus` | Emitted whenever the desktop protection level or connected country changes. |
+| `lease_ended` | `lease: Uuid` | `ekorred` closed the lease (for example because its source was removed, its country changed, or the configuration was replaced). |
+| `daemon_lost` | *(none)* | The IPC connection to `ekorred` ended unexpectedly. All leases from that session are closed. |
+
+### Shared payload types
+
+- `DesktopStatus`: `{"protection": "full_device" | "proxy_aware_apps_only" | "blocking" | "none", "country": "<CC>" | null}`. `country` is non-null only while `ekorred` is in `Connected` state.
+- `IpcError`: `{"code": <ErrorCode>, "message": "<string>"}`. Possible `ErrorCode` values are `forbidden`, `protocol_mismatch`, `invalid_request`, `not_found`, `no_proxy_for_country`, `invalid_template`, `invalid_config`, `secret_store_failed`, and `internal`.
+
+```json title="Example host responses and events"
+{"kind":"response","id":1,"outcome":{"ok":{"type":"welcome","protocol":1,"desktop":{"protection":"full_device","country":"SE"}}}}
+{"kind":"response","id":2,"outcome":{"ok":{"type":"countries","countries":["DE","SE"]}}}
+{"kind":"response","id":3,"outcome":{"ok":{"type":"lease","lease":{"id":"0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11","country":"DE","host":"127.0.0.1","port":49731,"username":"k3v9","password":"b1946ac92492d234"}}}}
+{"kind":"response","id":4,"outcome":{"ok":{"type":"done"}}}
+{"kind":"response","id":5,"outcome":{"error":{"code":"no_proxy_for_country","message":"No proxy is set up for Sweden."}}}
+{"kind":"event","event":{"type":"desktop_changed","desktop":{"protection":"blocking","country":null}}}
+{"kind":"event","event":{"type":"lease_ended","lease":"0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11"}}
+{"kind":"event","event":{"type":"daemon_lost"}}
+```
+
+## Manifest formats and browser folders
+
+Chromium-family browsers require `"allowed_origins"` and reject `"allowed_extensions"`. Firefox-family browsers require `"allowed_extensions"` and reject `"allowed_origins"`.
+
+```json title="Chromium manifest"
+{
+  "name": "dev.micr.ekorre",
+  "description": "Connects the Ekorre extension to the Ekorre desktop app",
+  "path": "/usr/bin/ekorre-nmh",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://leeikoohafhcndfghgilapfkkdagofgi/"
+  ]
+}
+```
+
+```json title="Firefox manifest"
+{
+  "name": "dev.micr.ekorre",
+  "description": "Connects the Ekorre extension to the Ekorre desktop app",
+  "path": "/usr/bin/ekorre-nmh",
+  "type": "stdio",
+  "allowed_extensions": [
+    "ekorre@micr.dev"
+  ]
+}
+```
+
+`ekorre-nmh` writes manifests to verified browser paths only and refuses unverified paths with an explanation.
+
+<Tabs items={['Linux', 'macOS', 'Windows']}>
+  <Tab>
+
+User paths resolve `$XDG_CONFIG_HOME` (defaulting to `~/.config`). Each folder holds `dev.micr.ekorre.json`.
+
+| Browser | User scope (`--user`, default) | System scope (`--system`) |
+| --- | --- | --- |
+| Chrome | `$XDG_CONFIG_HOME/google-chrome/NativeMessagingHosts` | `/etc/opt/chrome/native-messaging-hosts` |
+| Brave | `$XDG_CONFIG_HOME/BraveSoftware/Brave-Browser/NativeMessagingHosts` | `/etc/opt/chrome/native-messaging-hosts` (shared with Chrome) |
+| Edge | `$XDG_CONFIG_HOME/microsoft-edge/NativeMessagingHosts` | `/etc/opt/edge/native-messaging-hosts` |
+| Firefox | `~/.mozilla/native-messaging-hosts` | `/usr/lib64/mozilla/native-messaging-hosts` if `/usr/lib64/mozilla` exists, else `/usr/lib/mozilla/native-messaging-hosts` |
+| LibreWolf | Unsupported (reads system folder only, use `--system`) | `/usr/lib/librewolf/native-messaging-hosts` |
+| Mullvad Browser | `~/.local/share/mullvad-browser/Data/.mozilla/native-messaging-hosts` (when portable `Data` directory exists) | Same system path as Firefox |
+
+For Snap or Flatpak Firefox, `ekorre-nmh` inspects the session D-Bus for `org.freedesktop.NativeMessagingProxy` (Firefox 157+) or `org.freedesktop.portal.WebExtensions` and reports whether pairing can cross the sandbox.
+
+  </Tab>
+  <Tab>
+
+Each folder holds `dev.micr.ekorre.json`.
+
+| Browser | User scope (`--user`, default) | System scope (`--system`) |
+| --- | --- | --- |
+| Chrome | `~/Library/Application Support/Google/Chrome/NativeMessagingHosts` | `/Library/Google/Chrome/NativeMessagingHosts` |
+| Brave | `~/Library/Application Support/Google/Chrome/NativeMessagingHosts` (shared with Chrome) | `/Library/Google/Chrome/NativeMessagingHosts` (shared with Chrome) |
+| Edge | `~/Library/Application Support/Microsoft Edge/NativeMessagingHosts` | `/Library/Microsoft/Edge/NativeMessagingHosts` |
+| Firefox | `~/Library/Application Support/Mozilla/NativeMessagingHosts` | `/Library/Application Support/Mozilla/NativeMessagingHosts` |
+| LibreWolf | `~/Library/Application Support/LibreWolf/NativeMessagingHosts` | Unsupported (unverified, omit `--system`) |
+| Mullvad Browser | Unsupported (unverified) | Unsupported (unverified) |
+
+  </Tab>
+  <Tab>
+
+Windows writes the manifest JSON file under `%LOCALAPPDATA%\Ekorre\native-messaging\` (user scope) or `%ProgramData%\Ekorre\native-messaging\` (system scope) and sets the default value of the registry key under `HKEY_CURRENT_USER` (user scope) or `HKEY_LOCAL_MACHINE` (system scope) to that file path.
+
+| Browser | Manifest file | Registry key (`HKCU` or `HKLM`) |
+| --- | --- | --- |
+| Chrome | `google-chrome.json` | `Software\Google\Chrome\NativeMessagingHosts\dev.micr.ekorre` |
+| Brave | `google-chrome.json` (shared with Chrome) | `Software\Google\Chrome\NativeMessagingHosts\dev.micr.ekorre` (shared with Chrome) |
+| Edge | `microsoft-edge.json` | `Software\Microsoft\Edge\NativeMessagingHosts\dev.micr.ekorre` |
+| Firefox | `mozilla.json` | `Software\Mozilla\NativeMessagingHosts\dev.micr.ekorre` |
+| LibreWolf | Unsupported (unverified registry key) | Unsupported |
+| Mullvad Browser | `mozilla.json` (shared with Firefox) | `Software\Mozilla\NativeMessagingHosts\dev.micr.ekorre` (shared with Firefox) |
+
+  </Tab>
+</Tabs>

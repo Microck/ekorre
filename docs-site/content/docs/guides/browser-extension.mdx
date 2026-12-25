@@ -1,0 +1,136 @@
+---
+title: Browser extension
+description: Build and load the extension, pair it with the desktop service, and understand browser limits.
+---
+
+Route your browser through a different country from the rest of your computer using the paired desktop service, or run the extension standalone with browser-local proxies.
+
+## Prerequisites
+
+- Chromium 140 or later (Chrome, Brave, or Edge) or Firefox 140 or later (Manifest V3 only).
+- Bun 1.4 or later to build the extension from source. No browser store listing exists yet.
+- For paired mode, build the Rust workspace (`cargo build --workspace`) and run `ekorred` with your user account authorized.
+
+## Build and install the extension
+
+<Steps>
+<Step>
+
+### Build both browser bundles
+
+Compile the Chromium and Firefox bundles from the shared TypeScript source in `extension/`.
+
+```sh
+cd extension
+bun install --frozen-lockfile
+bun run build
+```
+
+The build writes unpacked extensions to `extension/dist/chromium` and `extension/dist/firefox`.
+
+</Step>
+<Step>
+
+### Register the native messaging host
+
+Skip this step if you plan to use standalone mode only. For paired mode, run `ekorre-nmh install` under your normal user account (or open **Settings** -> **Browser extension** in `ekorre-ui` and click **Install host**).
+
+```sh
+target/debug/ekorre-nmh install
+```
+
+```text title="Output"
+Chrome: ready to pair, through /home/alice/.config/google-chrome/NativeMessagingHosts/dev.micr.ekorre.json
+Firefox: ready to pair, through /home/alice/.mozilla/native-messaging-hosts/dev.micr.ekorre.json
+```
+
+`ekorre-nmh install` registers every detected Chrome, Brave, Edge, and Firefox profile automatically.
+
+- To target a browser that has no profile yet, or to check why a browser is unsupported, pass `--browser <name>` (`chrome`, `brave`, `edge`, `firefox`, `librewolf`, or `mullvad-browser`).
+- On Linux, LibreWolf reads only a system directory (`/usr/lib/librewolf/native-messaging-hosts`), so run `sudo target/debug/ekorre-nmh install --browser librewolf --system`.
+- On Linux, portable Mullvad Browser uses `~/.local/share/mullvad-browser/Data/.mozilla/native-messaging-hosts`. System-installed Mullvad Browser requires `--system`.
+
+Verify registration at any time with `ekorre-nmh status` (exits with code `1` unless every target browser is ready):
+
+```sh
+target/debug/ekorre-nmh status
+```
+
+```text title="Output"
+Chrome: ready to pair
+Firefox: ready to pair
+```
+
+If you run Firefox as a Snap or Flatpak on Linux, `ekorre-nmh status` checks for `org.freedesktop.NativeMessagingProxy` (Firefox 157 or later) or Ubuntu's `org.freedesktop.portal.WebExtensions` portal.
+
+Ekorre never weakens Flatpak or Snap sandbox permissions. Without a bridge, install `xdg-native-messaging-proxy`, use a native Firefox package, or run standalone mode.
+
+</Step>
+<Step>
+
+### Load the unpacked extension
+
+<Tabs items={['Chromium (Chrome, Brave, Edge)', 'Firefox']}>
+  <Tab>
+
+1. Open `chrome://extensions`.
+2. Turn on **Developer mode**.
+3. Click **Load unpacked** and select `extension/dist/chromium`.
+
+The Chromium manifest embeds a fixed public `key` so the unpacked extension always receives ID `leeikoohafhcndfghgilapfkkdagofgi`, matching `ekorre-nmh`.
+
+  </Tab>
+  <Tab>
+
+1. Open `about:debugging#/runtime/this-firefox`.
+2. Click **Load Temporary Add-on**.
+3. Select `extension/dist/firefox/manifest.json`.
+
+Firefox removes temporary add-ons when the browser exits. The Firefox manifest pins add-on ID `ekorre@micr.dev`.
+
+  </Tab>
+</Tabs>
+
+If you package the extension under a different ID, pass `--chrome-extension-id <ID>` or `--firefox-extension-id <ID>` to `ekorre-nmh install`.
+
+</Step>
+</Steps>
+
+## Use paired mode with the desktop app
+
+Open the Ekorre toolbar popup and click **Switch country**. Countries configured in `ekorred` appear under **Desktop app**. Clicking a country connects immediately.
+
+- **Same country as the desktop tunnel.** When `ekorred` is in `FullDevice` protection for the same country, the extension routes requests directly into the desktop tunnel and displays **Using desktop connection** instead of double-proxying.
+- **Different country from the desktop tunnel.** When you choose another country (or while the desktop tunnel is disconnected), `ekorred` opens a per-lease loopback proxy on `127.0.0.1` with a random login valid only on that port, and pins the upstream proxy through the host firewall. The extension never receives your upstream proxy passwords.
+- **Usage accounting.** Traffic sent over a browser lease counts toward your monthly data cap in `ekorred`.
+- **Fail-closed behavior.** If `ekorred` stops (`daemon_lost`) or revokes a lease (`lease_ended`), the extension routes traffic to `127.0.0.1:1` and displays **Blocked connection** until pairing recovers or you click **Disconnect**.
+
+## Use standalone mode without the desktop app
+
+To use the extension without `ekorred`, click the gear icon (**Proxies and settings**) in the popup.
+
+- **Import proxies:** Paste static proxies under **Import proxies**, pick a **Default protocol** and optional **Country**, inspect the preview, and click **Add proxies**.
+- **Add account:** Select a preset or **Another provider** under **Add account**, enter credentials and comma-separated country codes, choose **Protocol** and **Use sticky IP while connected**, and click **Add account**.
+- **WebRTC privacy:** Toggle **Block non-proxied WebRTC while connected** under **Privacy**.
+- **Backup:** Use **Save backup** and **Restore backup** under **Backup** to save or restore `ekorre-backup.json` (backups include saved passwords and replace all browser-local sources on restore).
+
+Standalone proxies appear under **This browser** in the popup's country picker.
+
+<Callout type="warn" title="Standalone passwords are stored unencrypted">
+Browser `storage.local` keeps standalone proxy passwords unencrypted in your browser profile. Pair the extension with `ekorred` to keep upstream passwords out of browser storage.
+</Callout>
+
+## Browser limits
+
+| Capability | Chromium (Chrome, Brave, Edge) | Firefox |
+| --- | --- | --- |
+| Minimum version | Chromium 140 (MV3) | Firefox 140 (MV3) |
+| Standalone SOCKS5 with login | Unsupported. Refused with `A SOCKS5 login needs the desktop app.` Paired mode works because leases use HTTP on loopback. | Supported, with remote DNS (`proxyDNS: true`). |
+| Standalone SOCKS4 and SOCKS4a | Unsupported. Refused with `SOCKS4 needs the desktop app.` because Chromium resolves DNS locally for SOCKS4. | Supported, with remote DNS (`proxyDNS: true`). |
+| Multiple countries on one gateway (standalone) | Chromium caches proxy logins until browser restart. Named HTTP gateways allow two countries per browser session (using `host` and `host.`). Raw IP or HTTPS gateways allow one country per session before requiring a restart or paired mode. | No limit. Uses `connectionIsolationKey` and `Proxy-Authorization`. |
+| Multiple countries on one gateway (paired) | No limit. Each lease binds its own loopback port. | No limit. Each lease binds its own loopback port. |
+| Private and incognito windows | Excluded until you enable Ekorre in incognito settings. The popup warns while excluded. | Excluded until you allow Ekorre to run in private windows. The popup warns while excluded. |
+| Conflict detection | Detects other proxy extensions or policies via `levelOfControl` and shows **Not protected**. | Checks `<all_urls>` host permission. Cannot detect another extension answering `proxy.onRequest`. |
+| Local addresses and per-tab routing | Sends `localhost`, `127.0.0.0/8`, `::1`, and link-local addresses direct. Whole-profile routing only (no per-tab routing). | Sends the same local and link-local addresses direct. Whole-profile routing only (no per-tab routing). |
+
+For native messaging wire framing, message schemas, and exact manifest locations across Linux, macOS, and Windows, read the [Native messaging reference](/docs/reference/native-messaging).

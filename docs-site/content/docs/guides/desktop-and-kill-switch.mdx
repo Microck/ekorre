@@ -1,0 +1,117 @@
+---
+title: Desktop app and kill switch
+description: Choose a country in the desktop window, compare routing modes, and recover when traffic is blocked.
+---
+
+Connect from the `ekorre-ui` desktop window, choose between whole-device tunneling and system-proxy mode, read every protection state, and recover when the kill switch blocks traffic.
+
+## Prerequisites
+
+- `ekorred` is running and your user account is authorized (`sudo ekorred authorize "$USER"` on Linux or macOS).
+- At least one proxy or provider account is configured.
+
+## Connect from the desktop window
+
+Start `ekorre-ui` from your application launcher or terminal. `ekorre-ui` is an unprivileged client of `ekorred`: closing the window leaves the tray icon running, and quitting `ekorre-ui` leaves an active tunnel running.
+
+<Steps>
+<Step>
+
+### Pick a country
+
+Click **Switch country** in the bottom panel. Search by country name or two-letter code, or pick from **Recent** (up to three countries) and **All countries**. Clicking a country connects immediately.
+
+Click the chevron next to any country to expand its proxies and inspect each proxy's health mark:
+
+| Mark | Meaning |
+| --- | --- |
+| Green checkmark | Connected now |
+| Green disc | Probe observed traffic exiting in this country |
+| Hollow ring | Not checked yet |
+| Amber alert icon | Probe observed an exit IP mapped to another country |
+| Red close icon | Last probe failed |
+
+Click a proxy row to open its detail page, where you can run **Check proxy**, override its assigned country (for static proxies), or click **Remove proxy**.
+
+</Step>
+<Step>
+
+### Verify protection and exit details
+
+While connected, the bottom panel displays the state label, active country, and exit IP address. If the DB-IP database maps the exit IP to another country, the line highlights in amber as `198.51.100.24, looks like Belgium`.
+
+Click the chevron at the top right of the panel (**Connection details**) to expand:
+
+- The active proxy label and observed exit country.
+- Capability pills for **TCP**, **DNS**, and **UDP** from the last probe, or a **Check proxy** button if the proxy has not been probed.
+- **Data this month** with a progress meter (turns amber at 80% of the cap and red at 100%) and optional cost estimate.
+
+Click the refresh icon (**Reconnect**) beside **Switch country** to re-establish the connection to the current country. Click **Disconnect** to stop routing traffic through the proxy.
+
+</Step>
+</Steps>
+
+### How the squirrel mask reports safety
+
+Every status banner and icon in `ekorre-ui` follows the `protection` value calculated by `ekorred`, never the raw state name alone.
+
+The squirrel wears its mask when protection is active (`FullDevice`, `ProxyAwareAppsOnly`, or `Blocking` during a connection) or while `Connecting`, where a four-quarter ring tracks each stage.
+
+Whenever traffic is unprotected (`Disconnected`, `Disconnecting`, `Error`, no service, or a failed system proxy), the mask comes off.
+
+## Compare `tunnel` and `system-proxy` modes
+
+Open **Settings** (gear icon in the header) and choose a mode under **Routing**, or switch from the CLI with `ekorre mode`. Changing the mode while connected automatically reconnects to the current country.
+
+| Mode | UI label | CLI command | What is routed | Kill switch |
+| --- | --- | --- | --- | --- |
+| `tunnel` (default) | **Whole device** | `ekorre mode tunnel` | All apps on the device through a local TUN interface (`ekorre0` on Linux and Windows, `utun` on macOS) and virtual DNS. | Active. OS firewall drops direct traffic and leaks whenever the proxy drops. |
+| `system-proxy` | **System proxy only** | `ekorre mode system-proxy` | Only apps that honor OS desktop proxy settings (`gsettings`, `kwriteconfig6`, systemd user environment, `networksetup`, or WinINET). | None. Apps that ignore OS proxy settings connect directly. |
+
+<Callout type="warn" title="System proxy mode has no kill switch">
+Never treat `system-proxy` mode as protected. The desktop panel shows **SYSTEM PROXY** in amber and keeps `Apps may bypass this. There is no kill switch.` visible even when **Connection details** is closed.
+</Callout>
+
+## What blocked means
+
+When a connection fails in `tunnel` mode, `ekorred` keeps the firewall loaded so traffic never falls back to your real IP address.
+
+The desktop panel shows **BLOCKED CONNECTION** and `No internet traffic leaves this device.`, and `ekorre connect` exits with code `4`.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Disconnected
+  Disconnected --> Connecting : connect
+  Connecting --> Connected : exit checked
+  Connecting --> Blocked : proxy failed or offline
+  Connected --> Blocked : proxy failed, cap, or offline
+  Blocked --> Connecting : automatic retry or Try again
+  Blocked --> Disconnected : disconnect or Wi-Fi sign-in
+  Connected --> Disconnected : disconnect
+```
+
+### Automatic retries and failover
+
+- **Same-country failover.** When **Fail over within country** is enabled in **Settings** -> **Connection** (the default), `ekorred` tries other proxies in the same country before entering `Blocked`. Failover never crosses countries and never replaces a sticky provider account.
+- **Retry backoff.** For transient proxy failures, tunnel errors, or timeouts, `ekorred` retries after `2`, `5`, `15`, `30`, and `60` seconds (repeating every 60 seconds afterward). When offline, `ekorred` waits for the operating system to report network recovery and reconnects immediately.
+- **No automatic retry.** `ekorred` stops retrying and waits for you when the proxy rejects credentials (`AuthRejected`), no proxy exists for the country (`NoProxyForCountry`), or the monthly data cap is reached (`DataCapReached`).
+
+### Idle blocking and local network access
+
+Under **Settings** -> **Network**:
+
+- **Block when disconnected** (`ekorre settings --block-when-disconnected on`) keeps the firewall blocking all internet traffic even after you click **Disconnect**, and enables boot-time blocking on Linux and Windows (macOS has no pre-daemon boot block). This option requires `tunnel` mode.
+- **Allow local network** (`ekorre settings --lan on|off`, enabled by default) allows direct traffic to RFC 1918, link-local, and multicast ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `224.0.0.0/4`, `255.255.255.255`, `fe80::/10`, `fc00::/7`, `ff02::/16`). Reach local printers and shared folders by IP address because ports 53 and 853 are rejected before the LAN rules to stop DNS leaks to your router.
+
+## Get back online
+
+Use the recovery action that matches the state shown in `ekorre-ui` or `ekorre status`:
+
+| Situation | Recovery action |
+| --- | --- |
+| Proxy failed or wrong credentials | Click **Switch country** to pick another country, fix or re-add the proxy under **Proxies**, or click **Disconnect** (if **Block when disconnected** is off). |
+| Monthly data cap reached | Click **Change data cap** in the panel, or raise or disable the limit with `ekorre settings --cap 100GB` or `ekorre settings --cap off`. |
+| Captive hotel or airport Wi-Fi | Click **Sign in to Wi-Fi** in the panel (opens web and DNS access for 5 minutes) or run `ekorre wifi-signin`. See [Wi-Fi sign-in and data caps](/docs/guides/wifi-signin-and-caps). |
+| `ekorred` stopped or crashed while connected | Restart `ekorred` to reconnect automatically to the last country saved in `connection.json`, or run `sudo ekorred reset-network` (Linux and macOS) or `ekorred.exe reset-network` (Windows administrator prompt) to remove every firewall rule, route, and proxy setting. |
+| Panel shows **NOT PROTECTED** (`Error`) | Read the error line in the panel or `ekorre status` (`FirewallFailed`, `ConfigUnreadable`, or `SecretStoreFailed`), repair the damaged file or firewall permissions, and restart `ekorred`. |
+| Panel shows **STATUS UNKNOWN** | `ekorred` is not running or your user is not authorized. Start `ekorred`, run `sudo ekorred authorize "$USER"` if needed, and click **Try again**. |

@@ -1,0 +1,22 @@
+# Blocks traffic from the first moment of a start until ekorred takes over. ekorred writes the file
+# while "connect automatically" or "block when disconnected" is on, and removes it otherwise.
+[Unit]
+Description=Block network traffic until the Ekorre service starts
+Documentation=https://github.com/Microck/ekorre
+DefaultDependencies=no
+ConditionPathExists=/var/lib/ekorre/boot.nft
+RequiresMountsFor=/var/lib/ekorre
+# nftables.service usually clears every table when it starts.
+After=systemd-modules-load.service nftables.service
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# systemd looks in /usr/sbin and /usr/bin. Distributions disagree about the folder.
+ExecStart=nft -f /var/lib/ekorre/boot.nft
+
+[Install]
+WantedBy=sysinit.target

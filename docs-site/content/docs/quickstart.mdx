@@ -1,0 +1,168 @@
+---
+title: Quickstart
+description: Build Ekorre from source, import a proxy, test it, and connect to a country.
+---
+
+Build Ekorre from source, run the non-privileged development daemon, import one proxy, probe it, and connect. No installers or release binaries exist yet.
+
+## Prerequisites
+
+- `rustup` installed. `rust-toolchain.toml` pins Rust `1.100.1`, which `rustup` downloads during the first build.
+- `curl` and `gzip` to download the DB-IP country database.
+- Bun 1.4 or later if you also want to build the browser extension.
+- `nftables` on Linux when you later switch to the real `ekorred` service.
+- One working HTTP, HTTPS, SOCKS4a, or SOCKS5 proxy. The commands below use `socks5://user:password@203.0.113.7:1080` as an example.
+
+<Callout type="warn" title="ekorred-dev protects no traffic">
+`ekorred-dev` dials real upstream proxies for imports, probes, and browser leases, while replacing the firewall, routes, DNS, and TUN device with no-ops. It changes no network settings on your host and provides no kill switch.
+</Callout>
+
+<Steps>
+<Step>
+
+### Download the country database and build
+
+Fetch the pinned DB-IP Country Lite database and compile the Rust workspace. Build the browser extension in the same pass if you plan to use it.
+
+```sh
+scripts/fetch-geoip.sh
+cargo build --workspace
+(cd extension && bun install --frozen-lockfile && bun run build)
+```
+
+```text title="Output"
+Downloading https://download.db-ip.com/free/dbip-country-lite-2026-12.mmdb.gz
+Saved /path/to/ekorre/data/geoip/dbip-country-lite.mmdb
+IP Geolocation by DB-IP, https://db-ip.com (CC BY 4.0)
+```
+
+</Step>
+<Step>
+
+### Start the development daemon
+
+Start `ekorred-dev` with a scratch directory for its socket and state files. Leave this terminal running.
+
+```sh
+cargo run -p ekorred --example ekorred-dev -- /tmp/ekorre-dev
+```
+
+```text title="Output"
+NOTHING IS PROTECTED. This daemon only pretends to have a firewall and a tunnel.
+Listening on /tmp/ekorre-dev/ekorred.sock
+```
+
+</Step>
+<Step>
+
+### Import a proxy
+
+In a second terminal, point debug builds of `ekorre` and `ekorre-ui` at the development socket, then import your proxy with a two-letter country code.
+
+```sh
+export EKORRE_SOCKET=/tmp/ekorre-dev/ekorred.sock
+echo 'socks5://user:password@203.0.113.7:1080' | target/debug/ekorre import --country SE
+```
+
+```text title="Output"
+LINE  PROXY
+1     socks5://203.0.113.7:1080  login user, with password
+
+Saved 1 of 1. Lines without a scheme used http.
+```
+
+`EKORRE_SOCKET` works in debug builds only. Release builds always connect to the installed system socket.
+
+</Step>
+<Step>
+
+### Probe the proxy
+
+Test TCP connectivity, remote DNS resolution, UDP support, common ports, and the exit IP address.
+
+```sh
+target/debug/ekorre probe
+```
+
+```text title="Output"
+203.0.113.7:1080 (6f0c9a52)
+  TCP         works
+  Remote DNS  works
+  UDP         works
+  Port 22     not tested
+  Port 80     works
+  Port 443    works
+  Port 587    not tested
+  Port 993    not tested
+  Exit        198.51.100.24, Sweden
+```
+
+</Step>
+<Step>
+
+### Connect and open the desktop window
+
+Connect to the country you imported. `ekorre connect` waits until the connection is ready or blocked.
+
+```sh
+target/debug/ekorre connect SE
+```
+
+```text title="Output"
+Connected to Sweden
+Protection  all traffic on this device uses the proxy
+Exit        198.51.100.24, Sweden
+Connected   for 0 s
+```
+
+If the proxy fails, `ekorre connect` exits with code `4` to signal a blocked state.
+
+To open the desktop window against the same development daemon, run `target/debug/ekorre-ui`. When you are done testing, disconnect:
+
+```sh
+target/debug/ekorre disconnect
+```
+
+```text title="Output"
+Not connected
+Protection  none
+```
+
+</Step>
+</Steps>
+
+## Switch to the real Linux service
+
+The development daemon never touches your host network. To route real traffic on Linux, authorize your user account and start `ekorred` as root.
+
+<Callout type="warn" title="Do not run this over SSH without console access">
+`ekorred` rewrites firewall rules, routes, and DNS settings. Connecting through `ekorred` over an SSH session can lock you out of the machine.
+</Callout>
+
+Clear `EKORRE_SOCKET`, authorize your user, and start `ekorred`:
+
+```sh
+unset EKORRE_SOCKET
+sudo target/debug/ekorred authorize "$USER"
+sudo target/debug/ekorred --countries data/geoip/dbip-country-lite.mmdb
+```
+
+In another terminal, run `target/debug/ekorre` and `target/debug/ekorre-ui` without `EKORRE_SOCKET`.
+
+Stopping `ekorred` while connected leaves firewall blocking active on purpose. To remove all Ekorre firewall rules, routes, and DNS changes after stopping the daemon, run:
+
+```sh
+sudo target/debug/ekorred reset-network
+```
+
+```text title="Output"
+Ekorre's rules, routes and settings are gone.
+```
+
+## Next steps
+
+<Cards>
+  <Card title="Packaging and services" href="/docs/guides/packaging-and-services" description="Install ekorred as a background service on Linux, macOS, or Windows." />
+  <Card title="Importing proxies" href="/docs/guides/importing-proxies" description="Import large proxy lists, handle ambiguous lines, and inspect probe checks." />
+  <Card title="Browser extension" href="/docs/guides/browser-extension" description="Register ekorre-nmh and load the extension in Chromium or Firefox." />
+</Cards>

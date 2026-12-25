@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.ekorre.daemon</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/Application Support/Ekorre/bin/ekorred</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<!-- A stopped daemon leaves the traffic blocked, so launchd always starts it again. -->
+	<key>KeepAlive</key>
+	<true/>
+	<!-- Up to 8192 sessions in the tunnel, with six descriptors each. -->
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>65536</integer>
+	</dict>
+	<key>HardResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>65536</integer>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/Library/Logs/Ekorre.log</string>
+</dict>
+</plist>

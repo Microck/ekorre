@@ -1,0 +1,112 @@
+---
+title: Architecture
+description: How ekorred, its unprivileged clients, the TUN engine, the loopback server, and the firewall work together.
+---
+
+Ekorre splits network privileges from user interfaces so one small daemon owns the firewall, routes, DNS, and secrets while every user-facing program stays unprivileged.
+
+```mermaid
+flowchart TD
+  UI[ekorre-ui] --> S((local socket))
+  CLI[ekorre-cli] --> S
+  EXT[Browser extension] -->|stdio| NMH[ekorre-nmh]
+  NMH --> S
+  S --> D[ekorred]
+  D --> N[Firewall, routes, DNS, TUN]
+  D --> E[tun2proxy]
+  E --> L[Loopback server]
+  L --> C[Connector]
+  C --> P[(Your proxy)]
+```
+
+## Design rules
+
+Six rules govern the codebase:
+
+1. **`ekorred` alone changes networking.** `ekorre`, `ekorre-ui`, and `ekorre-nmh` contain no packet-routing or firewall code and speak one typed local IPC protocol (`protocol: 1`).
+2. **Block first, release last.** The firewall block is loaded before resolving a proxy hostname or opening the TUN interface, and removed only after the tunnel closes.
+3. **One connection owner.** Every proxied byte passes through `Connector` in `ekorre-net`. Byte accounting, monthly cap enforcement, TLS verification, and upstream error classification live in one place.
+4. **Clients report derived `Protection`.** `ekorred` computes `Protection` (`FullDevice`, `ProxyAwareAppsOnly`, `Blocking`, or `None`) from the state machine. Clients never guess safety from a phase name alone.
+5. **Provider formats are data.** Presets and custom templates use one data schema (`ProviderTemplate`). No provider has special-case code.
+6. **One canonical version.** Configuration files (`version: 1`), IPC (`protocol: 1`), and native messaging (`protocol: 1`) perform no migration or version negotiation. A mismatch returns an error immediately.
+
+## Processes and crates
+
+| Program or crate | Privilege level | Responsibility |
+| --- | --- | --- |
+| `ekorre-core` | Library | Pure logic with no async runtime or OS network calls: import parser, templates, GeoIP lookup (`maxminddb`), state machine, config validation, and blocking IPC client. |
+| `ekorre-net` | Library | Async data plane: `Dialer`, `Connector` (HTTP, HTTPS, SOCKS4a, SOCKS5, UDP ASSOCIATE), `Meter`, `LoopbackServer`, `tun2proxy` `Engine`, prober, and `PlatformNetwork` backends for Linux, macOS, and Windows. |
+| `ekorred` | Root / `SYSTEM` | Owns the state machine, config, secret store, local IPC server, network command task, and browser leases. |
+| `ekorre` (`ekorre-cli`) | Unprivileged user | Synchronous CLI client talking to `ekorred` over local IPC (except `ekorre templates`, which reads embedded presets locally). |
+| `ekorre-ui` | Unprivileged user | Desktop window and system tray built on Rune without Tokio. A background thread forwards IPC events to `AppHandle::update`. |
+| `ekorre-nmh` | Unprivileged user | Stdio native messaging bridge between Chromium or Firefox and `ekorred`, plus manifest installer (`install`, `uninstall`, `status`). |
+| Browser extension | Browser sandbox | TypeScript WebExtension (Manifest V3 for Chromium 140+ and Firefox 140+) supporting paired leases and standalone browser routing. |
+
+### Local IPC boundary
+
+`ekorred` listens on `/run/ekorre/ekorred.sock` (Linux), `/var/run/ekorre/ekorred.sock` (macOS), or `\\.\pipe\dev.micr.ekorre` (Windows).
+
+- On Unix, the socket has mode `0666` so desktop users can connect, and `ekorred` verifies the kernel peer UID before reading a byte. Root, the daemon's own UID, and UIDs listed in `access.json` are admitted. Everyone else receives `forbidden` (`id: 0`) and is disconnected immediately.
+- On Windows, the named pipe DACL restricts access to `SYSTEM`, `Administrators`, and the SIDs in `access.json`.
+- At most `32` connections can wait before sending `hello`, with a `10`-second timeout. Messages are newline-delimited JSON capped at `1 MiB` (`1,048,576` bytes).
+
+## Data plane and network enforcement
+
+`ekorred` separates control from execution across two cooperating tasks:
+
+- **Control task (`daemon.rs`).** One single-threaded Tokio task owns `Machine`, `Config`, `Picker`, `SecretStore`, and active leases with no shared mutexes.
+- **Network task (`network.rs`).** A second task receives serialized `Command` messages so firewall updates, route pinning, TUN creation, and desktop proxy updates execute in strict order without racing.
+
+### Firewall, routes, and TUN
+
+- **Identifying daemon sockets.** `Dialer` is the only component that opens outbound sockets. On Linux it marks sockets with `SO_MARK` `0x656b6f72` (requiring `CAP_NET_ADMIN` or `CAP_NET_RAW`). On macOS `pf` matches `user root`. On Windows WFP matches `ekorred.exe`'s application ID.
+- **Atomic firewall replacement.** On Linux, `ekorred` loads `table inet ekorre` in one `nft` transaction (`add table` then `delete table` followed by the new table). On macOS it swaps rules inside `pf` anchor `dev.micr.ekorre` and clears states. On Windows it commits WFP filters under one provider and sublayer GUID inside a single transaction.
+- **Avoiding routing loops and `rp_filter` breaks.** In `tunnel` mode, `ekorred` installs split routes (`0.0.0.0/1`, `128.0.0.0/1`, `::/1`, `8000::/1`) via `ekorre0` (`10.255.77.2/30`, gateway `10.255.77.1`, `fd65:6b6f:7272::2/126`) while leaving the host default route untouched, and pins every upstream proxy IP as `/32` or `/128` via the physical gateway. An explicit firewall rule rejects marked daemon packets exiting `ekorre0`, preventing a missing route from looping back into the tunnel.
+- **DNS and virtual IP mapping.** `ekorred` configures system DNS to `10.255.77.1` (via `systemd-resolved` D-Bus or `/etc/resolv.conf` on Linux, `SCDynamicStore` on macOS, or adapter DNS on Windows). `tun2proxy` (`0.8.10`, `setup: false`, `max_sessions: 8192`) maps A queries to `198.18.0.0/15`, returns empty AAAA answers, and forwards MX/TXT/SRV lookups to `9.9.9.9` over TCP through the proxy. `ekorred` resolves proxy hostnames itself using `hickory-proto` over a marked socket to the pre-tunnel `system_resolvers()`.
+
+### Loopback server and browser leases
+
+`tun2proxy` connects to `LoopbackServer` on `127.0.0.1` over SOCKS5 using a random 128-bit password created when the tunnel opens.
+
+`LoopbackServer` reads the active `UpstreamProxy` from a `watch` channel. Switching countries or failing over swaps the upstream and closes old connections without recreating the TUN interface.
+
+In `system-proxy` mode, `LoopbackServer` binds with `Access::Open` (no credentials, because OS desktop proxy fields do not reliably carry authentication).
+
+`ekorred` saves prior values to `system-proxy.json` and updates the active user's desktop proxy settings: `gsettings`, `kwriteconfig6`, and systemd user environment on Linux, `networksetup` on macOS, or WinINET registry values on Windows.
+
+Each browser `OpenLease` request binds its own `LoopbackServer` port on `127.0.0.1` with a random login (speaking both HTTP for Chromium and SOCKS5 for Firefox) and pins the lease's upstream IP in the firewall.
+
+Giving every lease its own port lets Chromium's `onAuthRequired` handler identify the country and avoids Chromium's per-host credential cache limit.
+
+Closing the IPC connection, removing the source, changing its country, or replacing the configuration closes the lease and emits `lease_ended`.
+
+## Connection lifecycle and failure handling
+
+Every call to `Connect`, `Recheck`, `CapCleared`, or `SignInExpired` increments a monotonic `attempt` counter in `Machine`. Async results from older attempts are discarded so slow DNS or probe tasks can never corrupt a newer connection.
+
+```mermaid
+flowchart TD
+  A[Connect or Recheck] --> B[Stage 1: Blocking]
+  B -->|ApplyBlock succeeds| C[Stage 2: ResolvingGateway]
+  C -->|Resolve, pin route, test UDP| D[Stage 3: StartingTunnel]
+  D -->|Open TUN, apply Tunnel policy| E[Stage 4: CheckingExit]
+  E -->|Exit checked or service unreachable| F[Connected]
+  C -->|Proxy failed| G{Failover available?}
+  D -->|Tunnel failed| H[Blocked]
+  E -->|Proxy failed| G
+  G -->|Yes, same country| C
+  G -->|No| H
+  H -->|Retry backoff 2..60s| B
+```
+
+1. **`Blocking`.** `ekorred` applies the `Block` firewall policy (`Protection::None` until confirmed).
+2. **`ResolvingGateway`.** `Picker` selects the highest-ranked source for the country (no failure within the last 10 minutes first, then most recent success), resolves its hostname over a marked socket, pins the IP, admits it in the firewall, and checks SOCKS5 `UDP ASSOCIATE` (`Protection::Blocking`).
+3. **`StartingTunnel`.** `ekorred` opens the TUN and `tun2proxy` (reusing them if already open) and applies the `Tunnel` firewall policy with `allow_udp` set from the UDP check (`Protection::Blocking`).
+4. **`CheckingExit`.** Before routing app traffic to the upstream, `ekorred` requests `exit_check_url` directly through `Connector`, parses `ip=` or a bare IP body, and looks up the country in the local DB-IP `.mmdb` file (`Protection::Blocking`). Once verified, `Machine` enters `Connected` (`Protection::FullDevice` in tunnel mode or `Protection::ProxyAwareAppsOnly` in system-proxy mode) and publishes the upstream to `LoopbackServer`.
+
+### Failure scoping and recovery
+
+- **Target vs proxy failures.** `Connector` tags every error with `Scope::Target` or `Scope::Proxy`. A single unreachable website, refused non-web port (`PortRefused`), or post-request timeout is `Scope::Target` and never tears down the tunnel. A dial error, TLS error, rejected login, pre-request timeout, or `DataCapReached` is `Scope::Proxy` and triggers failover or `Blocked`.
+- **Exit check outage.** If the proxy works but `exit_check_url` does not respond, `ekorred` connects with `exit: None`, shows **Exit address not checked yet**, and retries the check every 60 seconds without interrupting active traffic.
+- **Retry backoff.** Recoverable `Blocked` states retry after `2`, `5`, `15`, `30`, and `60` seconds. `AuthRejected`, `NoProxyForCountry`, and `DataCapReached` wait for user action, while `Offline` waits for an OS network recovery event.
+- **Startup recovery.** At boot or after a crash, `ekorred` checks `is_firewall_loaded()` first. If rules are already present, `ekorred` tightens the block immediately, loads config and secrets (entering `Error` without lifting the block if damaged), cleans up stale tunnels and desktop proxy settings, opens IPC, and automatically reconnects to `connection.json` or `auto_connect`.

@@ -1,0 +1,11 @@
+{
+  "title": "Guides",
+  "pages": [
+    "importing-proxies",
+    "provider-accounts",
+    "desktop-and-kill-switch",
+    "browser-extension",
+    "wifi-signin-and-caps",
+    "packaging-and-services"
+  ]
+}

@@ -1,0 +1,85 @@
+---
+title: Provider templates
+description: Built-in provider presets, the ProviderTemplate JSON schema, placeholders, and validation errors.
+---
+
+Provider formats in Ekorre are data rather than hardcoded provider branches. Built-in presets and custom template files share one JSON schema and one validation routine.
+
+<Callout type="warn" title="Most presets are derived from vendor documentation">
+`decodo-residential` has been verified against a live account (HTTP, HTTPS, SOCKS5, rotating, and sticky). The other four presets come from vendor documentation and have not been tested against live paid subscriptions. Verify your gateway credentials with `ekorre probe` after adding an account.
+</Callout>
+
+## Built-in presets
+
+Presets ship in `crates/ekorre-core/data/provider-presets.json` and are also read by the browser extension build. Run `ekorre templates --json` to print the exact JSON objects.
+
+| Preset ID | Schemes | Endpoint | Rotating login | Sticky login | Documented open ports |
+| --- | --- | --- | --- | --- | --- |
+| `decodo-residential` | `http`, `https`, `socks5` | `gate.decodo.com:7000` | User: `user-{username}-country-{country}` / Pass: `{password}` | User: `user-{username}-country-{country}-session-{session}-sessionduration-1440` / Pass: `{password}` | `80`, `443` |
+| `oxylabs-residential` | `http`, `https`, `socks5` | `pr.oxylabs.io:7777` | User: `customer-{username}-cc-{country_upper}` / Pass: `{password}` | User: `customer-{username}-cc-{country_upper}-sessid-{session}-sesstime-1440` / Pass: `{password}` | `80`, `443` |
+| `brightdata-residential` | `http`, `https`, `socks5` | `brd.superproxy.io:44445` (`socks5`: `brd.superproxy.io:22228`) | User: `{username}-country-{country}` / Pass: `{password}` | User: `{username}-country-{country}-session-{session}` / Pass: `{password}` | `80`, `443`, `1962`, `1969`, `2000`, `4430`, `4433`, `4443`, `4444`, `5678`, `8080`, `8443` |
+| `iproyal-residential` | `http`, `https`, `socks5` | `geo.iproyal.com:12321` | User: `{username}` / Pass: `{password}_country-{country}` | User: `{username}` / Pass: `{password}_country-{country}_session-{session}_lifetime-7d` | `53`, `80`, `443`, `853`, `5228` |
+| `webshare-residential` | `http`, `socks5` | `p.webshare.io:80` | User: `{username}-{country}-rotate` / Pass: `{password}` | User: `{username}-{country}-{session}` / Pass: `{password}` | None listed (`[]`) |
+
+For `brightdata-residential`, pass the full `brd-customer-ID-zone-ZONE` string from your Bright Data dashboard as `--username`.
+
+When `documented_ports` is non-empty, `ekorre`, `ekorre-ui`, and the browser extension warn before connecting that ports outside the list may be blocked by the provider.
+
+## Template schema
+
+Both `ProviderTemplate` and `EndpointTemplate` reject unknown JSON keys (`deny_unknown_fields`).
+
+### `ProviderTemplate` fields
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | Yes | Identifier for the template (such as `decodo-residential` or `custom`). |
+| `name` | `string` | Yes | Display name shown in `ekorre sources`, `ekorre-ui`, and the extension. |
+| `schemes` | `Array<Scheme>` | Yes | Non-empty list of allowed proxy protocols: `"http"`, `"https"`, `"socks4"`, or `"socks5"`. |
+| `rotating` | `EndpointTemplate` | Yes | Endpoint and credential pattern for rotating exits. Every listed scheme must include `{country}` or `{country_upper}` and must not include `{session}`. |
+| `sticky` | `EndpointTemplate \| null` | Yes | Optional endpoint and credential pattern for sticky sessions. When non-null, every listed scheme must include `{country}` or `{country_upper}` and must either use `{session}` or have a different effective endpoint than `rotating` (for port-based sticky gateways). |
+| `documented_ports` | `Array<u16>` | Yes | Ports documented by the provider as open by default. Use `[]` when unknown. |
+| `docs_url` | `string \| null` | Yes | Optional link to the provider's parameter documentation. |
+
+### `EndpointTemplate` fields
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `endpoint` | `string` | Yes | Default `host:port` after expansion, with no scheme prefix. Wrap IPv6 addresses in brackets (`[2001:db8::7]:1080`). |
+| `scheme_endpoints` | `Record<Scheme, string>` | No | Optional per-scheme `host:port` overrides when a provider assigns a separate host or port to a scheme (such as Bright Data SOCKS5 on `brd.superproxy.io:22228`). Every key must appear in `schemes`. |
+| `username` | `string` | Yes | Username pattern expanded before authenticating. Set both `username` and `password` to `""` for IP-whitelisted gateways that send no proxy credentials. |
+| `password` | `string` | Yes | Password pattern expanded before authenticating. Leave `""` when the provider uses a single-field API token or no login. |
+
+## Placeholders
+
+Ekorre expands templates in a single pass. Literal `{` or `}` characters inside a user's username or password are never re-parsed as placeholders.
+
+| Placeholder | Value | Example |
+| --- | --- | --- |
+| `{username}` | Account username verbatim | `alice` |
+| `{password}` | Account password verbatim | `s3cret` |
+| `{country}` | Lowercase two-letter ISO 3166-1 code (or `xk`) | `se` |
+| `{country_upper}` | Uppercase two-letter ISO 3166-1 code (or `XK`) | `SE` |
+| `{session}` | Eight random decimal digits (`00000000` to `99999999`), kept constant until disconnect or country switch | `04821975` |
+| `{port}` | Port integer (`1` to `65535`) from the account's `port` field | `9000` |
+
+Placeholders are case-sensitive: `{Country}` and `{}` are rejected as unknown placeholders.
+
+## Validation rules
+
+`ProviderTemplate::validate` checks template structure before an account is created. `AccountSpec::validate` runs the same template checks and verifies that the account satisfies the template for every configured country.
+
+| Error variant | Message | Trigger condition |
+| --- | --- | --- |
+| `UnknownPlaceholder` | `the template uses {name}, which is not a placeholder` | A `{...}` token does not match one of the six supported placeholder names. |
+| `StrayBrace` | `the template has a { or } that is not part of a placeholder` | Unmatched `{` or `}`, or nested braces such as `{{country}}`. |
+| `NoCountry` | `the template needs {country} or {country_upper} in each of its forms` | Either `rotating` or `sticky` leaves any listed scheme without `{country}` or `{country_upper}` across its effective endpoint, `username`, and `password`. |
+| `SessionInRotating` | `{session} belongs only in the sticky form` | `rotating` references `{session}`. |
+| `NoSessionInSticky` | `the sticky form needs {session} or an endpoint of its own` | `sticky` is non-null and at least one listed scheme omits `{session}` while keeping the same effective endpoint as `rotating`. |
+| `NoScheme` | `the template lists no scheme` | `schemes` is empty. |
+| `BadEndpoint` | `the endpoint must have the form host:port` | `endpoint` or any value in `scheme_endpoints` fails `host:port` validation after expansion (missing port, includes `http://`, port `0` or above `65535`, or invalid characters in the expanded host). |
+| `SchemeEndpointNotOffered` | `the template has an endpoint for {scheme}, which is not one of its schemes` | `scheme_endpoints` names a protocol not present in `template.schemes`. |
+| `SchemeNotOffered` | `the template does not list the chosen scheme` | Account `scheme` is not present in `template.schemes`. |
+| `PortMissing` | `the template needs a port` | Template uses `{port}` and account `port` is `null`. |
+| `StickyUnsupported` | `the template has no sticky form` | Account `session` is `sticky` while `template.sticky` is `null`. |
+| `NoCountries` | `choose at least one country` | Account `countries` list is empty. |

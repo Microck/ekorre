@@ -1,0 +1,694 @@
+//! The main view: the map with the country in the colour of the state, the squirrel that stands on
+//! it, and a panel at the bottom with the state, the details and the buttons.
+
+use std::f32::consts::{FRAC_PI_2, PI};
+
+use ekorre_core::{SourceId, SourceView, documented_ports_notice};
+use rune::{El, LiveRegion, ScrollSpec, SurfaceFit, TextCase, Tx, col, el, icon, row, text};
+
+use super::{
+    Kind, answers, arrow, asking, bar, button, button_frame, button_text, carries,
+    countries::unread, hint, icon_button, notice, paragraph, strip,
+};
+use crate::{
+    banner::{Action, Banner, Connection, SIGN_IN_MINUTES, Second, SwitchRow, Tone},
+    map::{MAP_SIZE, has_pin},
+    model::{Confirm, Page, State},
+    service::{Snapshot, Task},
+    status::{
+        CAP_WARNING, cap_warning, closed_ports, cost, disputed_country, exit_country, month_usage,
+        refused_ports,
+    },
+    theme::{
+        ALERT, CHEVRON_UP, GEAR, Look, PROXIES, REFRESH, RING_QUARTER, StatusColors, WIFI, theme,
+    },
+};
+
+/// Where the pin points, from the top of the canvas. The panel is below it in every state of a
+/// window of the normal size.
+const PIN_Y: f32 = 132.0;
+/// The middle of the disc above the pin.
+const DISC_Y: f32 = PIN_Y - 58.0;
+/// The room on the right of the panel for the button that opens the details.
+const CHEVRON_ROOM: f32 = 32.0;
+
+pub fn view(s: &State, root: El) -> El {
+    let banner = s.banner();
+    root.child(header(s, &banner))
+        .children(top_notice(s, &banner))
+        .child(canvas(s, &banner))
+}
+
+fn header(s: &State, banner: &Banner) -> El {
+    let t = theme();
+    let link = |key, label, image, page: Page| {
+        icon_button(key, label, image).on_press(move |s: &mut State, tx: &mut Tx| s.open(page, tx))
+    };
+    bar()
+        .pl(t.space.s3)
+        .gap(t.space.s2)
+        .child(squirrel(s, banner, 32.0).key("logo"))
+        .child(
+            text("Ekorre")
+                .role("heading")
+                .level(1)
+                .font(t.wordmark)
+                .text_case(TextCase::Uppercase)
+                .color(t.text)
+                .grow(1.0),
+        )
+        .child(
+            row()
+                .children(
+                    s.online()
+                        .map(|_| link("open-proxies", "Proxies", &PROXIES, Page::Proxies)),
+                )
+                // Settings also says what this program is and what it cannot do, with or without
+                // the service.
+                .child(link("open-settings", "Settings", &GEAR, Page::Settings)),
+        )
+}
+
+/// The head of the squirrel. The panel says in words what the mask shows, so a screen reader can
+/// skip it.
+fn squirrel(s: &State, banner: &Banner, size: f32) -> El {
+    el().size(size, size)
+        .pixels_fit(s.head(banner.logo).pixels(), SurfaceFit::Fit)
+        .a11y_hidden()
+}
+
+/// The one sentence below the header: the result of the last action, or the first warning.
+fn top_notice(s: &State, banner: &Banner) -> Option<El> {
+    let t = theme();
+    if let Some(notice) = notice(s) {
+        return Some(notice);
+    }
+    let online = s.online()?;
+    if let Err(reason) = &online.inventory {
+        return Some(strip(&ALERT, t.danger_indicator, &unread(reason)).role("alert"));
+    }
+    let warnings = warnings(online, banner);
+    let first = warnings.first()?;
+    Some(strip(&ALERT, t.warning_indicator, first).role("status"))
+}
+
+/// What will not work, before and during a connection. The most important one comes first.
+fn warnings(online: &Snapshot, banner: &Banner) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(name) = &online.other_vpn {
+        lines.push(format!(
+            "{name} is active too. If Ekorre cannot connect, turn {name} off."
+        ));
+    }
+    let connection = banner.connection.as_ref();
+    if let Some(source) = connection.and_then(|on| source(online, on.source)) {
+        let mut ports = online.refused_ports.clone();
+        ports.extend(source.last_probe.iter().flat_map(closed_ports));
+        ports.sort_unstable();
+        ports.dedup();
+        lines.extend(refused_ports(&ports));
+    }
+    lines.extend(online.usage.as_ref().and_then(cap_warning));
+    // Before connecting, only the provider's own list can warn.
+    if let Action::Connect(country) | Action::Reconnect(country) = banner.main {
+        let sources = online.inventory.iter().flat_map(|known| &known.sources);
+        lines.extend(
+            sources
+                .filter(|source| source.countries.contains(&country))
+                .find_map(|source| {
+                    documented_ports_notice(&source.label, &source.documented_ports)
+                }),
+        );
+    }
+    lines
+}
+
+fn canvas(s: &State, banner: &Banner) -> El {
+    let t = theme();
+    let ocean = t.ocean;
+    let map = s.maps.shown().map(|map| {
+        el().key("map")
+            .absolute_frac(0.5, 0.0)
+            .offset(-MAP_SIZE / 2.0, PIN_Y - MAP_SIZE / 2.0)
+            .size(MAP_SIZE, MAP_SIZE)
+            .pixels(map.pixels())
+            .a11y_hidden()
+    });
+    // The land fades into the sea towards the edges, so that the panel and the pin stand out.
+    let vignette = el()
+        .key("vignette")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .radial_gradient(
+            [0.5, 0.25],
+            [400.0, 420.0],
+            [
+                (0.0, ocean.alpha(0.0)),
+                (0.45, ocean.alpha(0.0)),
+                (0.75, ocean.alpha(0.45)),
+                (1.0, ocean),
+            ],
+        )
+        .a11y_hidden();
+    let colors = t
+        .status(banner.look)
+        .filter(|_| banner.place.is_some_and(has_pin));
+    el().key("canvas")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .clip_corners([0.0; 4])
+        .fill(ocean)
+        .children(map)
+        .child(vignette)
+        .children(colors.map(|colors| pin(s, banner, colors)))
+        .child(panel(s, banner))
+}
+
+/// The squirrel on its country, in a ring with the colour of the state.
+fn pin(s: &State, banner: &Banner, colors: &StatusColors) -> El {
+    let t = theme();
+    let ring = colors.indicator;
+    // A circle on the centre line of the canvas.
+    let at = |size: f32, y: f32| {
+        el().absolute_frac(0.5, 0.0)
+            .offset(-size / 2.0, y - size / 2.0)
+            .size(size, size)
+            .radius(size / 2.0)
+    };
+    let disc = at(t.size.pin, DISC_Y)
+        .fill(t.sunken)
+        .center()
+        .box_shadow(t.pin_shadow);
+    let disc = match banner.progress {
+        // A quarter for each step. A spinner would draw the window again all the time.
+        Some(done) => disc.children((0..4).map(|quarter| {
+            let is_done = quarter < done;
+            icon(&RING_QUARTER, t.size.pin)
+                .absolute(0.0, 0.0)
+                .icon_rotation(quarter as f32 * FRAC_PI_2)
+                .color(if is_done { ring } else { t.track })
+        })),
+        None => disc.child(
+            el().absolute(2.0, 2.0)
+                .size(t.size.pin - 4.0, t.size.pin - 4.0)
+                .radius(t.size.pin / 2.0 - 2.0)
+                .border(2.5, ring),
+        ),
+    };
+    el().key("pin")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .a11y_hidden()
+        .child(at(56.0, PIN_Y).fill(ring.alpha(0.25)))
+        .child(at(20.0, PIN_Y).fill(t.sunken))
+        .child(at(16.0, PIN_Y).fill(t.text))
+        .child(at(11.0, PIN_Y).fill(if banner.progress.is_some() {
+            t.sunken
+        } else {
+            ring
+        }))
+        // The corner of a turned square is the tail of the disc.
+        .child(
+            at(16.0, PIN_Y - 26.0)
+                .radius(3.0)
+                .rotate(PI / 4.0)
+                .fill(t.sunken),
+        )
+        .child(disc.child(squirrel(s, banner, 42.0)))
+}
+
+fn panel(s: &State, banner: &Banner) -> El {
+    let t = theme();
+    let is_asking = s.confirm == Some(Confirm::SignIn);
+    let sign_in = format!("Allow Wi-Fi sign-in ({SIGN_IN_MINUTES} min)");
+
+    let mut scroll = col()
+        .key("scroll")
+        // Not `w_full`, which would leave out the margins.
+        .self_stretch()
+        .min_h(0.0)
+        .shrink()
+        // Room for the focus rings, which the edge of the scrolling part would cut off.
+        .padding(t.space.s1)
+        .mx(-t.space.s1)
+        .my(-t.space.s1)
+        .scroll(ScrollSpec::default())
+        .child(status(s, banner));
+    if is_asking {
+        scroll = scroll.child(
+            paragraph(
+                format!(
+                    "For {SIGN_IN_MINUTES} minutes, web traffic and DNS bypass your proxy so you \
+                     can sign in. The network can see sites you open. Ekorre reconnects \
+                     automatically."
+                ),
+                t.label,
+                t.text,
+            )
+            .key("confirm-about")
+            .mt(t.space.s1),
+        );
+    } else {
+        scroll = scroll
+            .children(banner.countdown.as_ref().map(|countdown| {
+                paragraph(countdown.clone(), t.label, t.text_secondary)
+                    .key("countdown")
+                    .mt(t.space.s1)
+            }))
+            .children(sign_in_link(s, banner));
+    }
+    let connected = s.online().zip(banner.connection.as_ref());
+    if let Some((online, connection)) = connected {
+        let details = details(s, online, banner, connection);
+        scroll = scroll.child(
+            col()
+                .key("drawer")
+                .w_full()
+                .animated_changes()
+                .animated_height_auto(s.details_open, t.disclosure)
+                .child(if s.details_open {
+                    details
+                } else {
+                    // It stays in place, so that it can close as it opened. Nothing in it can be
+                    // reached until then.
+                    details.inert()
+                }),
+        );
+    }
+
+    let actions = col().key("actions").w_full().gap(t.space.s2).pt(t.space.s4);
+    let mut card = col()
+        .key("panel")
+        .w_full()
+        .max_w(480.0)
+        .min_h(0.0)
+        .shrink()
+        .padding(t.space.s4)
+        .radius(t.radius.panel)
+        .backdrop_blur(t.panel_blur)
+        .fill(t.panel)
+        .border(t.border, t.highlight)
+        .box_shadow(t.panel_shadow)
+        .child(scroll)
+        .children(connected.map(|_| chevron(s)));
+    card = if is_asking {
+        asking(card, &sign_in).child(actions.children(answers(&sign_in, "Keep blocking")))
+    } else {
+        card.child(actions.children(buttons(s, banner)))
+    };
+    // The column fills the canvas and packs the panel to its end, so a long panel scrolls and the
+    // buttons stay in view. It has a key because the map and the pin come and go before it, and the
+    // keyboard focus must not go with them.
+    col()
+        .key("panel-frame")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .justify_end()
+        .items_center()
+        .padding(t.space.s3)
+        .child(card)
+}
+
+/// The state, the country, and what that means for traffic.
+fn status(s: &State, banner: &Banner) -> El {
+    let t = theme();
+    let title = match (banner.tone, t.status(banner.look)) {
+        (Tone::Held, _) => t.text,
+        (Tone::Warning, _) => t.warning_text,
+        (Tone::Look, Some(colors)) => colors.title,
+        (Tone::Unknown, _) | (Tone::Look, None) => t.text_secondary,
+    };
+    // For the button that opens the details.
+    let room = if banner.connection.is_some() {
+        CHEVRON_ROOM
+    } else {
+        0.0
+    };
+    let mut view = col()
+        .key("status")
+        .role("status")
+        .live_region(if banner.look == Look::Blocked {
+            LiveRegion::Assertive
+        } else {
+            LiveRegion::Polite
+        })
+        .w_full()
+        .child(
+            paragraph(banner.title.clone(), t.status_title, title)
+                .key("status-title")
+                .text_case(TextCase::Uppercase)
+                .pr(room),
+        )
+        .children(banner.place.map(|country| {
+            paragraph(country.name(), t.title, t.text)
+                .key("status-country")
+                .mt(2.0)
+                .pr(room)
+        }));
+    if s.confirm == Some(Confirm::SignIn) {
+        return view;
+    }
+    if let Some(Connection { exit, .. }) = &banner.connection {
+        let (address, color) = match exit {
+            None => ("Exit address not checked yet".to_owned(), t.text_secondary),
+            Some(exit) => match disputed_country(exit) {
+                Some(seen) => (
+                    format!("{}, looks like {}", exit.ip, seen.name()),
+                    t.warning_text,
+                ),
+                None => (exit.ip.to_string(), t.text_secondary),
+            },
+        };
+        let style = if exit.is_some() { t.mono } else { t.label };
+        view = view.child(
+            paragraph(address, style, color)
+                .key("status-address")
+                .mt(2.0)
+                .selectable(true),
+        );
+    }
+    // The address and the green label say it, so the sentence is with the details.
+    if banner.look == Look::Connected {
+        return view;
+    }
+    if banner.look == Look::ProxyBypass {
+        return view.child(
+            paragraph(banner.lines.join(" "), t.label, t.warning_text)
+                .key("status-0")
+                .mt(t.space.s2),
+        );
+    }
+    // Blocked traffic and an unknown state stand out.
+    let is_strong =
+        banner.look == Look::Blocked || matches!(banner.tone, Tone::Held | Tone::Unknown);
+    let mut lines = banner.lines.iter().cloned();
+    let first = lines.next();
+    let mut rest: Vec<String> = lines.collect();
+    // A list that the daemon did not give can still hold proxies.
+    if banner.main == Action::AddProxies && s.inventory().is_some() {
+        rest.push("Add a proxy to pick a country.".to_owned());
+    }
+    view.children(first.map(|first| {
+        let color = if is_strong { t.text } else { t.text_secondary };
+        paragraph(first, t.label, color)
+            .key("status-0")
+            .mt(t.space.s1)
+    }))
+    .children((!rest.is_empty()).then(|| {
+        paragraph(rest.join(" "), t.label, t.text_secondary)
+            .key("status-1")
+            .mt(t.space.s1)
+    }))
+}
+
+fn sign_in_link(s: &State, banner: &Banner) -> Option<El> {
+    let t = theme();
+    let action = Action::SignIn;
+    banner.sign_in.then(|| {
+        let color = if s.is_waiting() {
+            t.text_disabled
+        } else {
+            t.accent_text
+        };
+        row()
+            .key("sign-in")
+            .role("button")
+            .label(action.label())
+            .disabled(s.is_waiting())
+            .min_h(32.0)
+            .mt(t.space.s1)
+            .gap(t.space.s2)
+            .items_center()
+            .self_start()
+            .radius(6.0)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.act(action, tx))
+            .child(icon(&WIFI, 18.0).color(color).a11y_hidden())
+            .child(
+                text(action.label())
+                    .font(t.label)
+                    .color(color)
+                    .a11y_hidden(),
+            )
+    })
+}
+
+/// It is outside the part that scrolls, which would cut off its focus ring.
+fn chevron(s: &State) -> El {
+    let t = theme();
+    el().key("details")
+        .role("button")
+        .label("Connection details")
+        .expanded(s.details_open)
+        .pin(None, Some(5.0), Some(5.0), None)
+        .size(t.size.control, t.size.control)
+        .center()
+        .radius(t.radius.control)
+        .hover_fill(t.surface_hover)
+        .focus_ring(t.focus_width, -t.focus_width, t.focus)
+        .on_press(|s: &mut State| s.details_open = !s.details_open)
+        .child(
+            icon(&CHEVRON_UP, t.size.icon)
+                .icon_rotation(if s.details_open { PI } else { 0.0 })
+                .color(t.text)
+                .a11y_hidden(),
+        )
+}
+
+fn source(online: &Snapshot, id: SourceId) -> Option<&SourceView> {
+    let inventory = online.inventory.as_ref().ok()?;
+    inventory.sources.iter().find(|source| source.id == id)
+}
+
+/// What the panel leaves out while it is closed. Nothing here is needed to be safe.
+fn details(s: &State, online: &Snapshot, banner: &Banner, connection: &Connection) -> El {
+    let t = theme();
+    let mut view = col()
+        .key("details-content")
+        .w_full()
+        .gap(t.space.s3)
+        .pt(t.space.s3)
+        .child(el().w_full().h(t.border).fill(t.separator).a11y_hidden());
+    if banner.look == Look::Connected {
+        view = view.child(paragraph(banner.lines.join(" "), t.label, t.text_secondary));
+    }
+    // The strip below the header has room for one.
+    let is_strip_taken = s.notice.is_some() || online.inventory.is_err();
+    let others = warnings(online, banner)
+        .into_iter()
+        .skip(usize::from(!is_strip_taken));
+    view = view.children(others.enumerate().map(|(index, warning)| {
+        paragraph(warning, t.label, t.warning_text).key(format!("warning-{index}"))
+    }));
+
+    let mut facts = col().w_full().gap(t.space.s1);
+    let source = source(online, connection.source);
+    if let Some(source) = source {
+        facts = facts.child(fact("proxy", "Proxy", &source.label));
+    }
+    let exit = connection.exit.as_ref().map_or_else(
+        || "Not checked yet".to_owned(),
+        |exit| format!("{}, {}", exit.ip, exit_country(exit)),
+    );
+    view = view.child(facts.child(fact("exit", "Exit", &exit)));
+
+    if let Some(source) = source {
+        view = view.child(match &source.last_probe {
+            Some(report) => carries(report),
+            None => {
+                let id = source.id;
+                let country = banner.place;
+                let is_checking = s.is_busy(&Task::Probe(id));
+                let label = if is_checking {
+                    "Checking"
+                } else {
+                    "Check proxy"
+                };
+                button("check-active", label, Kind::Secondary, !is_checking)
+                    .on_press(move |s: &mut State| s.probe(id, country))
+            }
+        });
+    }
+    view.children(usage(s, online))
+}
+
+fn fact(key: &'static str, label: &str, value: &str) -> El {
+    let t = theme();
+    row()
+        .key(key)
+        .w_full()
+        .gap(t.space.s3)
+        .items_start()
+        .child(
+            text(label.to_owned())
+                .font(t.label)
+                .color(t.text_secondary)
+                .w(64.0),
+        )
+        .child(
+            text(value.to_owned())
+                .font(t.mono)
+                .color(t.text)
+                .wrap_anywhere()
+                .grow(1.0)
+                .shrink()
+                .selectable(true),
+        )
+}
+
+fn usage(s: &State, online: &Snapshot) -> Option<El> {
+    let t = theme();
+    let usage = online.usage.as_ref()?;
+    let (month, part) = month_usage(usage);
+    let mut view = col().key("usage").w_full().gap(6.0).child(
+        row()
+            .w_full()
+            .gap(t.space.s3)
+            .items_center()
+            .child(
+                text("Data this month")
+                    .font(t.label)
+                    .color(t.text_secondary),
+            )
+            .child(
+                // It changes while the user looks at it, and in this font its width does not.
+                text(month.clone())
+                    .key("usage-month")
+                    .font(t.mono)
+                    .color(t.text)
+                    .align(rune::Align::End)
+                    .grow(1.0),
+            ),
+    );
+    if let Some(part) = part {
+        let color = if usage.cap_reached() {
+            t.danger_indicator
+        } else if part >= CAP_WARNING {
+            t.warning_indicator
+        } else {
+            t.success_indicator
+        };
+        let mut track = row()
+            .key("usage-bar")
+            .role("progressbar")
+            .label("Data cap used")
+            .a11y_value(format!("{:.0} percent, {month}", part * 100.0))
+            .w_full()
+            .h(4.0)
+            .radius(2.0)
+            .fill(t.raised_hover);
+        // Grow factors split the track without knowing its width.
+        if part > 0.0 {
+            track = track.child(el().h(4.0).radius(2.0).grow(part).fill(color));
+        }
+        view = view.child(track.child(el().grow(1.0 - part)));
+    }
+    let session = ekorre_core::format_bytes(usage.session.billing_estimate());
+    let price = s.price.map_or_else(String::new, |price| {
+        format!(
+            " Estimated monthly cost: {}.",
+            cost(usage.month.billing_estimate(), price)
+        )
+    });
+    Some(view.child(hint(format!(
+        "{session} this session. Estimates only. Your provider's meter decides billing.{price}"
+    ))))
+}
+
+/// From top to bottom: the way to another country, then the main button and "Disconnect".
+///
+/// The rows have the same keys in every state, so the focus stays on the main button while its word
+/// changes from "Connect" to "Cancel" to "Disconnect".
+fn buttons(s: &State, banner: &Banner) -> Vec<El> {
+    let t = theme();
+    let is_waiting = s.is_waiting();
+    let line = |key: &'static str| row().key(key).w_full();
+    let mut rows = Vec::new();
+    rows.extend(banner.switch_row.map(|row| match row {
+        SwitchRow::Switch => line("switch-row").child(switch_country()),
+        SwitchRow::SwitchOrReconnect(country) => {
+            let round = t.radius.control;
+            let reconnect = button_frame("reconnect", "Reconnect", Kind::Secondary, !is_waiting)
+                .w(44.0)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.connect(country, tx))
+                .child(
+                    icon(&REFRESH, t.size.icon)
+                        .color(if is_waiting { t.text_disabled } else { t.text })
+                        .a11y_hidden(),
+                );
+            line("switch-row")
+                .gap(t.border)
+                .child(half(
+                    switch_country(),
+                    [round, 0.0, 0.0, round],
+                    [1.0, 0.0, 1.0, 1.0],
+                ))
+                .child(half(
+                    reconnect,
+                    [0.0, round, round, 0.0],
+                    [1.0, 1.0, 1.0, 0.0],
+                ))
+        }
+    }));
+
+    let press = |key: &str, action: Action| {
+        let kind = match action {
+            Action::Connect(_) | Action::Retry(_) | Action::Reconnect(_) | Action::FindService => {
+                Kind::Connect
+            }
+            Action::Disconnect | Action::Cancel => Kind::Danger,
+            Action::AddProxies => Kind::Primary,
+            _ => Kind::Secondary,
+        };
+        let is_enabled = banner.main_enabled && !is_waiting;
+        button(key, action.label(), kind, is_enabled)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.act(action, tx))
+    };
+    let main = press("main-action", banner.main).grow(1.0);
+    let disconnect = press("disconnect", Action::Disconnect);
+    let main_row = line("main-row").gap(t.space.s2);
+    match banner.disconnect {
+        None => rows.push(main_row.child(main)),
+        Some(Second::Below) => {
+            rows.push(main_row.child(main));
+            rows.push(disconnect.w_full());
+        }
+        // "Change data cap" is long, so there it gets the room that "Disconnect" leaves.
+        Some(Second::Beside) if banner.main == Action::RaiseCap => rows.push(
+            main_row
+                .child(main.px(t.space.s2))
+                .child(disconnect.px(t.space.s2)),
+        ),
+        Some(Second::Beside) => rows.push(main_row.child(main).child(disconnect.grow(1.0))),
+    }
+    rows
+}
+
+/// One of two buttons that touch. `edges` is 1 for each side with an edge: top, right, bottom, left.
+/// Between the two, the gap takes its place. A focus ring outside one would lie on the other.
+fn half(button: El, corners: [f32; 4], edges: [f32; 4]) -> El {
+    let t = theme();
+    button
+        .corners(corners)
+        .border_sides(edges.map(|edge| edge * t.border), t.highlight)
+        .focus_ring(t.focus_width, -t.focus_width, t.focus)
+}
+
+fn switch_country() -> El {
+    let t = theme();
+    let action = Action::ChooseCountry;
+    button_frame("open-countries", action.label(), Kind::Secondary, true)
+        .grow(1.0)
+        // As wide as the arrow on the other side, so the name is in the middle.
+        .pl(t.size.control)
+        .on_press(move |s: &mut State, tx: &mut Tx| s.act(action, tx))
+        .child(button_text(action.label(), Kind::Secondary, true).grow(1.0))
+        .child(
+            el().size(t.size.control, t.size.control)
+                .center()
+                .child(arrow().color(t.text_secondary)),
+        )
+}

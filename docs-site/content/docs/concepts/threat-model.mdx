@@ -1,0 +1,55 @@
+---
+title: Threat model
+description: What leaks Ekorre prevents, what bypasses it, what your proxy provider sees, and where passwords live.
+---
+
+Ekorre prevents apps, DNS lookups, and failed proxies from exposing your real IP address to your local network or to destination servers. It does not make you anonymous.
+
+## What Ekorre stops
+
+In `tunnel` mode, Ekorre enforces fail-closed routing at the operating system level rather than relying on individual apps to respect proxy settings.
+
+- **Apps that ignore OS proxy settings.** Split routes (`0.0.0.0/1`, `128.0.0.0/1`, `::/1`, and `8000::/1`) steer all outbound IPv4 and IPv6 traffic into the local TUN interface (`ekorre0` on Linux and Windows, `utun` on macOS). The firewall drops any non-tunnel outbound traffic outside loopback, DHCP, IPv6 neighbor discovery, and optional LAN ranges.
+- **Traffic leaks when a proxy or daemon fails.** `ekorred` loads the firewall block before resolving a proxy or opening a tunnel, and leaves the firewall loaded if `ekorred` crashes or stops while connected. On wake from sleep or route changes, `ekorred` re-applies the block and re-checks the exit IP before forwarding app traffic again.
+- **DNS leaks to your local network.** `tun2proxy` answers DNS inside the tunnel using synthetic IPv4 addresses (`198.18.0.0/15`) and empty AAAA replies so domain names reach your upstream proxy unresolved. The firewall rejects outbound TCP and UDP ports `53` and `853` before LAN rules, so enabling local network access never leaks DNS queries to your router.
+- **UDP and QUIC leaks.** When an upstream proxy does not support SOCKS5 `UDP ASSOCIATE`, the firewall rejects non-DNS UDP in the tunnel immediately so browsers fall back from QUIC to TCP instead of stalling or sending direct datagrams.
+- **Unauthorized local processes controlling the service.** `ekorred` checks caller identity before reading any IPC message (peer UID on Unix sockets, pipe DACL on Windows). Only root or `SYSTEM`, the daemon's own user, and users added by `ekorred authorize` can connect. No IPC request accepts shell text, program paths, or raw firewall rules.
+- **Browser extension over-reach.** `ekorre-nmh` validates the calling extension ID and allows only `hello`, `list_countries`, `open_lease`, and `close_lease` with `deny_unknown_fields`. The extension never receives your upstream proxy passwords and cannot toggle the desktop tunnel or edit settings.
+- **Accidental credential logging.** `Secret` wipes memory on drop and prints `***` in `Debug` output. JSON parse errors report only line and column numbers so passwords are never quoted. `ekorred` limits logs strictly to `ekorred` and `ekorre_net`, names sources only by their 8-character short ID, and never logs hosts, logins, targets, or exit IPs.
+
+## What Ekorre does not stop
+
+| Boundary | Behavior and risk |
+| --- | --- |
+| `system-proxy` mode | Installs no firewall. Any app that ignores OS proxy settings connects directly on your real IP address. |
+| Local network access (`allow_lan`) | Permitted by default for RFC 1918, link-local, and multicast ranges so printers and shared folders work. Disable with `ekorre settings --lan off`. |
+| macOS boot window | macOS cannot load a `pf` anchor before `ekorred` starts after boot. Traffic is unprotected until the launchd daemon starts. |
+| WSL2 and Hyper-V guests | Bypass standard Windows WFP filters. Blocked only on Windows 11 22H2 or later through the Hyper-V firewall default outbound action. |
+| Windows Sandbox | Bypasses Ekorre's block completely. |
+| Local root or Administrator attacker | Any process with root, `CAP_NET_ADMIN`, or Windows Administrator privileges can alter firewall rules, routes, or state files. |
+| Non-TCP, non-UDP traffic | ICMP (`ping`) and other protocols cannot cross HTTP or SOCKS proxies and do not work while connected. |
+| Captive Wi-Fi sign-in (`ekorre wifi-signin`) | Temporarily allows direct DNS (port `53`) and TCP ports `80`, `443`, `8080`, and `8443` for 1 to 10 minutes. The local network sees those sites and lookups during the window. |
+| Provider port and site blocks | Many residential plans open only ports `80` and `443` (Decodo and Oxylabs do by default) and block categories such as banking, government sites, streaming, and app stores. Ekorre cannot bypass upstream blocks. |
+| Standalone browser extension | Private and incognito windows remain uncovered until explicitly enabled in browser settings. Firefox cannot detect when a second extension also registers `proxy.onRequest`. |
+| Remaining verification gaps | Core tunnel, firewall, boot-block, service lifecycle, native UI/tray, macOS wake-from-sleep, and paired browser extension (Linux Chromium/Firefox and Windows Microsoft Edge) are verified live, and `decodo-residential` is live-verified. Hardware S3 sleep/wake on Windows, live nested Hyper-V/WSL2 guest packets (both disabled in the VM hypervisor), and live paid accounts for Oxylabs, Bright Data, IPRoyal, and Webshare remain untested. |
+
+## What your proxy provider sees
+
+Your proxy provider sits directly in the path of every connection.
+
+Because Ekorre forwards domain names unresolved to the proxy, the provider sees every destination hostname, IP address, port, byte count, and connection timestamp, and can link that activity to your real IP address and billing account.
+
+- **End-to-end encryption stays with your apps.** HTTPS and other TLS protocols protect payload contents from the proxy, while destination hostnames and SNI remain visible to the proxy.
+- **TLS to HTTPS proxies.** When you configure an `https://` proxy, `ekorred` verifies the proxy's TLS certificate against the operating system trust store (`rustls-platform-verifier`) with no option to disable verification.
+- **Exit check service.** To observe your exit IP, `ekorred` requests `exit_check_url` (default `https://www.cloudflare.com/cdn-cgi/trace`) through the proxy over TLS and ignores any country claimed by the remote service. That endpoint sees only the proxy's exit IP address.
+
+## Where passwords live
+
+| Component or platform | Storage location | Protection and limits |
+| --- | --- | --- |
+| Linux (`ekorred`) | `/var/lib/ekorre/secrets.json` | Mode `0600`, owned by root. Linux Secret Service belongs to an interactive desktop login session and cannot serve a root boot daemon. File permissions keep out other local users, not physical disk access. Enable full-disk encryption. |
+| macOS (`ekorred`) | `/Library/Keychains/System.keychain` (service `dev.micr.ekorre`) | Readable by root at boot before any user logs in. |
+| Windows (`ekorred`) | `%ProgramData%\Ekorre\secrets.json` | Encrypted with Windows DPAPI for `SYSTEM` inside a folder whose ACL admits only `SYSTEM` and `Administrators`. |
+| Paired browser extension | Memory only (per-lease credential) | Never sees upstream passwords. Receives a random credential valid only on one `127.0.0.1` loopback port for the life of the lease. |
+| Standalone browser extension | Browser `storage.local` | Stored unencrypted in the browser profile. Extension backups (`ekorre-backup.json`) also contain plaintext passwords. |
+| Configuration exports | File path or stdout from `ekorre config export` | Passwords are excluded by default. Passing `--include-secrets` writes plaintext passwords into the JSON output. File exports use mode `0600` on Unix. |

@@ -1,0 +1,159 @@
+---
+title: Provider accounts
+description: Add one gateway login that reaches many countries, from a built-in preset or a custom template file.
+---
+
+Configure a residential or gateway proxy account once and expose every country in your plan without importing separate lines for each exit.
+
+## Prerequisites
+
+- `ekorred` is running and your user account is authorized.
+- Your proxy provider username, password, and the two-letter country codes included in your plan.
+
+<Callout type="warn" title="Most built-in presets come from vendor documentation">
+`decodo-residential` has been tested against a live account across HTTP, HTTPS, SOCKS5, rotating, and sticky sessions. The Oxylabs, Bright Data, IPRoyal, and Webshare presets come from vendor documentation and have not been tested against live paid plans.
+
+Run `ekorre probe` after adding an account to verify the gateway format.
+</Callout>
+
+## Add an account with a built-in preset
+
+<Steps>
+<Step>
+
+### List the available presets
+
+Run `ekorre templates` to check preset IDs and supported protocols. This command does not require `ekorred` to be running.
+
+```sh
+ekorre templates
+```
+
+```text title="Output"
+ID                      PROVIDER                 TYPES                DOCUMENTATION
+decodo-residential      Decodo residential       http, https, socks5  https://help.decodo.com/docs/residential-proxy-advanced-parameters
+oxylabs-residential     Oxylabs residential      http, https, socks5  https://developers.oxylabs.io/products/proxies/residential-proxies/location-settings
+brightdata-residential  Bright Data residential  http, https, socks5  https://docs.brightdata.com/proxy-networks/config-options
+iproyal-residential     IPRoyal residential      http, https, socks5  https://docs.iproyal.com/proxies/residential/proxy/location
+webshare-residential    Webshare residential     http, socks5         https://apidocs.webshare.io/proxy-connection
+```
+
+</Step>
+<Step>
+
+### Pass the password from a file or standard input
+
+Ekorre has no `--password` flag because other local processes can inspect command-line arguments. Store the password in a file readable only by you and pass `--password-file`, or pipe the password on standard input (the default `--password-file -`).
+
+```sh
+ekorre account add \
+  --template decodo-residential \
+  --username alice \
+  --country SE,DE,JP \
+  --password-file decodo-pass.txt
+```
+
+```text title="Output"
+Added Decodo residential (9d4e2a10)
+```
+
+If the preset documents a restricted set of open ports, `ekorre` prints a warning to standard error right after adding the account:
+
+```text title="Stderr"
+Decodo residential opens only ports 80 and 443 by default. Mail and some apps may not work.
+```
+
+For Bright Data, pass the full `brd-customer-ID-zone-ZONE` string from your provider dashboard as `--username`.
+
+Ekorre strips one trailing newline (`\n` or `\r\n`) from the password input and rejects an empty password when the template uses `{password}`. Templates that omit `{username}` or `{password}` (such as IP-whitelisted or single-token gateways) do not require those inputs, and `ekorre account add` skips reading standard input when `{password}` is unused. If you omit `--scheme`, Ekorre chooses the first protocol listed in the template.
+
+</Step>
+<Step>
+
+### Probe one country on the account
+
+Use the short ID from `ekorre sources` with `--country` to test a specific country exit. Without `--country`, `ekorre probe` tests the first country listed on the account.
+
+```sh
+ekorre probe 9d4e2a10 --country DE
+```
+
+```text title="Output"
+Decodo residential (9d4e2a10)
+  TCP         works
+  Remote DNS  works
+  UDP         failed: the proxy does not carry UDP
+  Port 22     failed: the provider refuses port 22
+  Port 80     works
+  Port 443    works
+  Port 587    failed: the provider refuses port 587
+  Port 993    failed: the provider refuses port 993
+  Exit        198.51.100.24, Germany
+```
+
+</Step>
+</Steps>
+
+## Choose sticky or rotating sessions
+
+Pass `--session sticky` or `--session rotating` when adding an account. When you omit `--session`, Ekorre defaults to `sticky` if the template defines a sticky form, and falls back to `rotating` otherwise.
+
+- **Sticky (`--session sticky`).** Ekorre generates an eight-digit decimal `{session}` token and keeps that token until you disconnect or choose another country. Reconnecting after sleep or a dropped link reuses the same token. Failover never switches away from a sticky account to another proxy, so your exit IP does not change unexpectedly.
+- **Rotating (`--session rotating`).** Ekorre uses the template's `rotating` form without `{session}`, so exit rotation follows your provider's gateway behavior.
+
+```sh
+ekorre account add \
+  --template webshare-residential \
+  --username alice \
+  --country SE,DE \
+  --scheme socks5 \
+  --session rotating \
+  --password-file webshare-pass.txt
+```
+
+## Use a custom template file
+
+When your provider is not among the five presets, write a JSON file matching the schema returned by `ekorre templates --json` and pass it with `--template-file`.
+
+Save the template as `my-provider.json`:
+
+```json title="my-provider.json"
+{
+  "id": "my-provider",
+  "name": "Example Gateway",
+  "schemes": ["http", "socks5"],
+  "rotating": {
+    "endpoint": "{country}.gate.example.com:{port}",
+    "username": "{username}",
+    "password": "{password}"
+  },
+  "sticky": {
+    "endpoint": "{country}.gate.example.com:{port}",
+    "username": "{username}-sess-{session}",
+    "password": "{password}"
+  },
+  "documented_ports": [80, 443],
+  "docs_url": null
+}
+```
+
+Pass `--port` whenever the template includes `{port}`. If a provider serves a protocol on a different host or port (as Bright Data does for SOCKS5 on port `22228`), set `"scheme_endpoints": { "socks5": "host:port" }` inside `rotating` or `sticky`. If a provider offers sticky exits on a separate port without a `{session}` token, set a distinct `endpoint` or `scheme_endpoints` on `sticky`.
+
+```sh
+ekorre account add \
+  --template-file my-provider.json \
+  --username alice \
+  --port 9000 \
+  --country SE,DE \
+  --password-file provider-pass.txt
+```
+
+```text title="Output"
+Added Example Gateway (3b7c1e44)
+```
+
+Ekorre stores the complete template inside the saved account. Future changes to built-in presets do not alter accounts you already added, and exported configuration files stand alone.
+
+In the desktop window, open **Proxies** and click **Add account**. Pick a built-in provider or choose **Another provider** to enter custom endpoint, username, and password templates and preview the expanded login string before saving.
+
+For every template field, placeholder rule, preset definition, and validation error, read the [Provider templates reference](/docs/reference/provider-templates).

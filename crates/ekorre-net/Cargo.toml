@@ -1,0 +1,65 @@
+[package]
+name = "ekorre-net"
+description = "Connector, loopback server, engine and platform networking for Ekorre"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Real proxy servers on loopback and a recording platform, for the tests of this crate and of
+# `ekorred`. Nothing that ships turns it on.
+[features]
+testing = []
+
+[dependencies]
+ekorre-core.workspace = true
+getrandom.workspace = true
+hickory-proto.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# `all` holds `SO_MARK` and socket pairs.
+socket2 = { workspace = true, features = ["all"] }
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+tun.workspace = true
+tun2proxy.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-util.workspace = true
+rtnetlink.workspace = true
+zbus = { workspace = true, features = ["proxy"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+pfctl.workspace = true
+system-configuration.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wfp.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_System_Wmi",
+] }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinInet",
+    "Win32_Networking_WinSock",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+# Time limits pass at once in a test.
+tokio = { workspace = true, features = ["test-util"] }

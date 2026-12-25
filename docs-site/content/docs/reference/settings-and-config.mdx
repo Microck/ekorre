@@ -1,0 +1,145 @@
+---
+title: Settings and configuration
+description: Every Ekorre setting with its flag and default, the state directory files, secret storage, and export format.
+---
+
+Reference for persistent settings, state directory layout, platform secret stores, and configuration export validation.
+
+## Settings
+
+Settings live under the `settings` key in `config.json`. Unknown fields are rejected (`deny_unknown_fields`).
+
+| JSON field | CLI flag or command | Type | Default | Behavior |
+| --- | --- | --- | --- | --- |
+| `mode` | `ekorre mode <tunnel\|system-proxy>` | `"tunnel"` \| `"system_proxy"` | `"tunnel"` | Controls whether `ekorred` routes the whole device with a firewall or sets OS desktop proxy settings without a firewall. Changing `mode` while connected reconnects automatically. |
+| `block_when_disconnected` | `ekorre settings --block-when-disconnected <on\|off>` | `bool` | `false` | Keeps the firewall blocking while disconnected in `tunnel` mode, and enables boot-time blocking on Linux and Windows. Has no effect in `system_proxy` mode. |
+| `auto_connect` | `ekorre settings --auto-connect <CC\|off>` | `string \| null` | `null` | Uppercase two-letter country code to connect to when `ekorred` starts. Also enables boot-time blocking on Linux and Windows while in `tunnel` mode. |
+| `allow_lan` | `ekorre settings --lan <on\|off>` | `bool` | `true` | Allows direct traffic to local network ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `224.0.0.0/4`, `255.255.255.255`, `fe80::/10`, `fc00::/7`, `ff02::/16`). Ports `53` and `853` remain rejected before LAN rules. Changing this reapplies the firewall immediately. |
+| `failover` | `ekorre settings --failover <on\|off>` | `bool` | `true` | Tries another healthy proxy in the same country when the active proxy fails. Never switches countries and never applies to sticky provider accounts. |
+| `monthly_cap_bytes` | `ekorre settings --cap <SIZE\|off>` | `u64 \| null` | `null` | Monthly byte limit (`up + down`) across all tunnel traffic and browser leases. CLI accepts decimal `MB`, `GB`, `TB` up to `1000 TB` (`1e15` bytes) or `off`. |
+| `exit_check_url` | `ekorre settings --exit-check-url <URL>` | `string` | `"https://www.cloudflare.com/cdn-cgi/trace"` | HTTPS URL fetched through the proxy to observe the exit IP (`ip=` line or bare IP body). Must start with `https://`. |
+
+## State directory
+
+`ekorred` stores its persistent files in a single state directory and writes every file atomically (write to a private temporary file, sync, then rename).
+
+| Operating system | Default path | Permissions |
+| --- | --- | --- |
+| Linux | `/var/lib/ekorre` | Mode `0700`, owned by root |
+| macOS | `/Library/Application Support/Ekorre` | Mode `0700`, owned by root |
+| Windows | `%ProgramData%\Ekorre` | ACL locked to `SYSTEM` and `Administrators` with inheritance disabled |
+
+<Files>
+  <Folder name="state-dir" defaultOpen>
+    <File name="config.json" />
+    <File name="access.json" />
+    <File name="usage.json" />
+    <File name="probes.json" />
+    <File name="connection.json" />
+    <File name="system-proxy.json" />
+    <File name="secrets.json" />
+    <File name="boot.nft" />
+    <File name="pinned-routes" />
+    <File name="boot-block" />
+  </Folder>
+</Files>
+
+| File | Platforms | Purpose | Behavior if damaged |
+| --- | --- | --- | --- |
+| `config.json` | All | Configuration version (`1`), static proxies, provider accounts, and settings. Holds no passwords. | `ekorred` enters `Error(ConfigUnreadable)`, leaves any active firewall block loaded, and refuses to connect or overwrite the file until repaired. |
+| `access.json` | All | `{"users": [...]}` listing authorized Unix UIDs or Windows SIDs allowed to connect over local IPC. Written only by `ekorred authorize`. | Treated as empty (only root and the daemon's own user can connect). |
+| `usage.json` | All | Monthly UTC byte totals, such as `{"month":{"year":2026,"month":12},"bytes":{"up":400,"down":600}}`. Saved every 30 seconds and on shutdown. | Treated as missing. Starts a fresh counter for the current UTC month. |
+| `probes.json` | All | Last `ProbeReport` keyed by `SourceId`. Supplies the country for static proxies that have no manual country tag. | Treated as empty until proxies are probed again. |
+| `connection.json` | All | Active two-letter `CountryCode` written on connect and deleted on disconnect. Drives automatic reconnection when firewall rules are already loaded at startup. | Treated as missing. |
+| `system-proxy.json` | All | Pre-Ekorre desktop proxy settings saved before entering `system-proxy` mode. Deleted once restored. | Treated as missing. Manual desktop proxy cleanup may be needed. |
+| `secrets.json` | Linux, Windows | Proxy passwords keyed by `SourceId`. | `ekorred` enters `Error(SecretStoreFailed)` and refuses to connect or overwrite passwords. |
+| `boot.nft` | Linux | `nftables` ruleset loaded by `ekorre-boot-block.service` before `network-pre.target`. Present while `auto_connect` or `block_when_disconnected` is enabled in tunnel mode. | Regenerated when settings change or `ekorred` starts. |
+| `pinned-routes` | macOS, Windows | Upstream IP addresses currently pinned around the tunnel, one IP per line, so stale routes can be removed after a crash. | Treated as empty. |
+| `boot-block` | Windows | Marker file indicating whether persistent WFP boot-time filters are enabled (contains `lan` when local network access is allowed at boot). | Regenerated when settings change or `ekorred` starts. |
+
+## Secret storage
+
+`ekorred` stores passwords keyed by `SourceId` and deletes a source's password whenever that source is removed.
+
+| Platform | Storage backend | Protection |
+| --- | --- | --- |
+| Linux | `/var/lib/ekorre/secrets.json` | Mode `0600`, owned by root. Protects against other local users, not physical disk access. Use full-disk encryption to protect secrets at rest. |
+| macOS | `/Library/Keychains/System.keychain` (service `dev.micr.ekorre`) | Accessible to root at boot before any user logs in. |
+| Windows | `%ProgramData%\Ekorre\secrets.json` | Encrypted with Windows DPAPI for the `SYSTEM` account inside a folder accessible only to `SYSTEM` and `Administrators`. |
+
+## Configuration export format
+
+`ekorre config export` and `ekorre-ui` (**Settings** -> **Configuration file**) produce a `ConfigExport` JSON document. When written to a file, both tools set permissions to `0600` on Unix.
+
+```json title="ekorre-config.json"
+{
+  "config": {
+    "version": 1,
+    "sources": [
+      {
+        "kind": "static",
+        "id": "6f0c9a52-3c1e-4a4e-9a53-0d2a5f1c7b10",
+        "scheme": "socks5",
+        "host": "203.0.113.7",
+        "port": 1080,
+        "username": "alice",
+        "country": "SE"
+      },
+      {
+        "kind": "account",
+        "id": "9d4e2a10-7b1f-4c8d-8e21-1f9a0b3c4d5e",
+        "template": {
+          "id": "decodo-residential",
+          "name": "Decodo residential",
+          "schemes": ["http", "https", "socks5"],
+          "rotating": {
+            "endpoint": "gate.decodo.com:7000",
+            "username": "user-{username}-country-{country}",
+            "password": "{password}"
+          },
+          "sticky": {
+            "endpoint": "gate.decodo.com:7000",
+            "username": "user-{username}-country-{country}-session-{session}",
+            "password": "{password}"
+          },
+          "documented_ports": [80, 443],
+          "docs_url": "https://help.decodo.com/docs/residential-proxy-advanced-parameters"
+        },
+        "scheme": "http",
+        "username": "alice",
+        "port": null,
+        "countries": ["SE", "DE"],
+        "session": "sticky"
+      }
+    ],
+    "settings": {
+      "mode": "tunnel",
+      "block_when_disconnected": false,
+      "auto_connect": null,
+      "allow_lan": true,
+      "failover": true,
+      "monthly_cap_bytes": 50000000000,
+      "exit_check_url": "https://www.cloudflare.com/cdn-cgi/trace"
+    }
+  }
+}
+```
+
+When exported with `--include-secrets`, the top-level object adds a `secrets` map keyed by `SourceId`:
+
+```json
+{
+  "config": { "..." : "..." },
+  "secrets": {
+    "6f0c9a52-3c1e-4a4e-9a53-0d2a5f1c7b10": "s3cret",
+    "9d4e2a10-7b1f-4c8d-8e21-1f9a0b3c4d5e": "account-pass"
+  }
+}
+```
+
+### Validation and import rules
+
+- **Version check first.** `config.version` must equal `1`. Any other version is rejected before parsing the remaining fields.
+- **Size and source limits.** `config.sources` holds at most `1,000` entries. The serialized configuration plus worst-case probe overhead (`860` bytes per source plus `256` bytes envelope) must fit within `1,048,576` bytes (`1 MiB`) so IPC list replies stay below the transport limit.
+- **Integrity checks.** Duplicate source IDs, invalid static proxy hosts or port `0`, invalid account templates, non-`https://` exit check URLs, and orphan passwords in `secrets` whose `SourceId` is not in `config.sources` are all rejected. Errors report a line and column or the first 8 characters of a source ID and never quote JSON values.
+- **Full replacement on import.** Importing a configuration replaces all existing sources and settings, deletes stored passwords and probe data for removed sources, preserves stored passwords for retained sources if `secrets` is omitted, closes all active browser leases, and reconnects if a connection is active.

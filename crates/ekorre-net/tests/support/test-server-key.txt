@@ -1,0 +1,10 @@
+TEST ONLY. This key protects nothing, and it is public on purpose.
+
+It belongs to test-server.crt, which is valid for localhost, exit.test, proxy.test and 127.0.0.1.
+Only test-ca.crt vouches for that certificate, and no system trusts test-ca.crt.
+
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgMEfr43tFsvzq2yuM
+BIED4wLROgY6nvKqiyVtcqAjX0OhRANCAASjjJFAWvue2n+ezkx9UiuiI8AkCxjC
+djfWMVVMhkdwdN9iuozyRgQBGYdNNnsVEQd6NjCJ5Os5rGRROCkOXYIt
+-----END PRIVATE KEY-----

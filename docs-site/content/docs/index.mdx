@@ -1,0 +1,53 @@
+---
+title: Overview
+description: What Ekorre does, what it protects, and where to start.
+---
+
+Commercial proxies let you pick almost any exit country, yet desktop apps ignore OS proxy settings, DNS queries leak to your local network, and a dead proxy silently drops traffic back onto your real IP address.
+
+Ekorre puts a country picker on top of proxies you already own. Pick a country, and `ekorred` routes every app through a local TUN tunnel while a firewall blocks direct traffic whenever the proxy drops.
+
+A companion browser extension pairs with `ekorred` so your browser can exit in a different country without double-proxying.
+
+Ekorre runs no servers and sells no proxy plans. Bring any HTTP, HTTPS, SOCKS4a, or SOCKS5 proxy, either as a list or as a single gateway account that covers multiple countries.
+
+```mermaid
+flowchart TD
+  A[Apps on your computer] --> T[Local TUN and firewall]
+  T --> D[ekorred]
+  B[Browser extension] -->|separate country lease| N[ekorre-nmh]
+  N --> D
+  D --> P[(Your upstream proxy)]
+```
+
+## Current status
+
+Download platform packages from [GitHub Releases](https://github.com/Microck/ekorre/releases/latest) (verified by `SHA256SUMS.txt`, with Homebrew and Scoop manifests attached) or build from source.
+
+| Component | Verification status |
+| --- | --- |
+| Linux daemon, systemd units, and `.deb` (`ekorred`) | Verified with real kernel TUN, routes, and `nftables` in rootless network namespaces, a container against a live proxy, and Debian 12 PID 1 `systemd` containers (`.deb` install, `ekorred.service`, `ekorre-boot-block.service`, `nft` flush recovery, `SIGKILL` restart, reboot boot-block, and `reset-network`). |
+| CLI (`ekorre`) and desktop window (`ekorre-ui`) | Tested end-to-end against `ekorred` on Linux; live interactive desktop window, IPC status updates, and system tray/menu bar icons also verified on macOS 27.2.1 (`Ekorre.app`) and Windows 11 Pro 26H2 ARM64. |
+| Browser extension and native host | Tested end-to-end in Chromium 159 and Firefox 162 on Linux, and in Microsoft Edge on Windows 11 paired live through `ekorre-nmh.exe` with the `Ekorre` service; native `ekorre-nmh` install and live stdio relay also verified on macOS. |
+| macOS daemon, `launchd`, and `.dmg` | Verified live on a macOS 27.2.1 ARM64 VM (`Ekorre.app` + `.dmg`, `com.ekorre.daemon.plist`, `KeepAlive` respawn, `event=Woke` on pause/resume, `pf`, `utun`, routes, `SCDynamicStore` DNS, `networksetup`, System Keychain, and country switching). |
+| Windows daemon and service | Verified live on a Windows 11 Pro 26H2 ARM64 VM (`install-service.ps1`, Windows service, DPAPI, WFP runtime and boot-block filters across a real power-cycle reboot, in-process COM/WMI Hyper-V firewall policy guard, Wintun, pinned routes, WinINET, and country switching). Live nested Hyper-V/WSL2 guest packets and hardware S3 sleep/wake are unavailable inside the ARM64 VM hypervisor. |
+| Built-in provider presets | `decodo-residential` is verified against a live account (HTTP, HTTPS, SOCKS5, rotating, sticky). Oxylabs, Bright Data, IPRoyal, and Webshare presets come from vendor documentation and have not been live-tested. |
+
+## Core boundaries
+
+Ekorre stops apps, DNS lookups, and dropped proxies from exposing your real IP address. It does not make you anonymous: your proxy provider sees every destination you reach and can link that traffic to your billing account.
+
+- **System proxy mode has no firewall.** In `system-proxy` mode, apps that ignore OS proxy settings connect directly.
+- **Data totals are local estimates.** Ekorre counts bytes on upstream sockets to enforce monthly caps, while your provider's meter decides what you pay.
+- **Stopping `ekorred` keeps the block.** When `ekorred` stops while connected in tunnel mode, firewall rules stay loaded on purpose until `ekorred` restarts or you run `ekorred reset-network`.
+
+## Next steps
+
+<Cards>
+  <Card title="Quickstart" href="/docs/quickstart" description="Build Ekorre from source, try the safe development daemon, import a proxy, and connect." />
+  <Card title="Importing proxies" href="/docs/guides/importing-proxies" description="Import static proxy lists, resolve ambiguous lines, and probe proxy capabilities." />
+  <Card title="Provider accounts" href="/docs/guides/provider-accounts" description="Configure a multi-country gateway account with a preset or custom template." />
+  <Card title="Desktop app and kill switch" href="/docs/guides/desktop-and-kill-switch" description="Use the desktop window, compare routing modes, and recover from a blocked connection." />
+  <Card title="Browser extension" href="/docs/guides/browser-extension" description="Pair Chromium or Firefox with the desktop service, or run standalone." />
+  <Card title="Threat model" href="/docs/concepts/threat-model" description="Read what Ekorre stops, what bypasses it, and where passwords live." />
+</Cards>

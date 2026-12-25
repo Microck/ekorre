@@ -1,0 +1,144 @@
+---
+title: Importing proxies
+description: Add HTTP, HTTPS, SOCKS4a, and SOCKS5 proxies from a list, and check what each one supports.
+---
+
+Import static proxies from a file, standard input, or the desktop window, resolve ambiguous or duplicate lines, and run probes to verify connectivity and exit countries.
+
+## Prerequisites
+
+- `ekorred` is running and your user account is authorized (`sudo ekorred authorize "$USER"` on Linux or macOS).
+- Each configuration holds at most `1,000` proxies and provider accounts combined, and each import accepts at most `1,000` non-blank, non-comment lines.
+
+## Supported line formats
+
+Put one proxy on each line. Ekorre trims surrounding spaces, strips a leading UTF-8 byte order mark, and skips blank lines and `#` comments.
+
+Line numbers start at `1` and count every line in the input.
+
+| Format | Example | Parsing rules |
+| --- | --- | --- |
+| `scheme://user:password@host:port` | `socks5://alice:s3cret@203.0.113.7:1080` | Accepts `http`, `https`, `socks4`, `socks4a`, `socks5`, and `socks5h` (case-insensitive). Percent-decodes the username and password. Allows one trailing `/`. |
+| `scheme://host:port` | `https://proxy.example.com:443` | No login. `socks4` and `socks4a` both send hostnames as SOCKS4a. `socks5` and `socks5h` both resolve names on the proxy. |
+| `host:port` | `203.0.113.7:8080` | Uses the `--scheme` flag (`http` by default). |
+| `user:password@host:port` | `alice:s3cret@203.0.113.7:8080` | Splits at the last `@`, then at the first `:` of the login. Does not percent-decode `%`. Uses `--scheme`. |
+| `host:port:user:password` | `203.0.113.7:8080:alice:s3cret` | Splits at the first three `:`. The password may contain `:`, `@`, or `://`. Uses `--scheme`. |
+
+Wrap IPv6 hosts in brackets in every format, such as `[2001:db8::7]:1080` or `socks5://alice:s3cret@[2001:db8::7]:1080`. Zone identifiers like `[fe80::1%eth0]:1080` are rejected.
+
+## Preview and import a list
+
+To check how Ekorre reads a list without saving changes, run `ekorre import` with `--dry-run`.
+
+Pass `--scheme` to set the default protocol for lines that omit one. Pass `--country` to tag every imported proxy with a two-letter ISO 3166-1 country code (or `XK` for Kosovo).
+
+```sh
+ekorre import proxies.txt --scheme socks5 --country SE --dry-run
+```
+
+```text title="Output"
+LINE  PROXY
+1     socks5://203.0.113.7:1080    login alice, with password
+2     http://198.51.100.9:8080     no login
+3     skipped                      this could be 203.0.113.7:8080 or 198.51.100.9:3128. Write it as http://user:password@host:port
+
+Would save 2 of 3. Skipped 1 line. Lines without a scheme used socks5.
+```
+
+Remove `--dry-run` to save every parsed row. Pass `-` or omit the file path to read from standard input:
+
+```sh
+cat proxies.txt | ekorre import --scheme socks5 --country SE
+```
+
+```text title="Output"
+LINE  PROXY
+1     socks5://203.0.113.7:1080  login alice, with password
+2     http://198.51.100.9:8080   no login
+
+Saved 2 of 2. Lines without a scheme used socks5.
+```
+
+If you omit `--country`, Ekorre imports the proxies without a country and groups them under `-` (`Unknown (run ekorre probe)`) in `ekorre countries`.
+
+Run `ekorre probe` to detect their exit countries from the local DB-IP database, or assign a country on the proxy's detail page in `ekorre-ui`.
+
+In the desktop window, open **Proxies** and click **Paste a list**. The preview updates as you type and never displays passwords.
+
+## Resolve ambiguous, invalid, and duplicate rows
+
+When a line cannot be saved, Ekorre skips that row and saves the valid rows in the same list. If zero rows parse, `ekorre import` saves nothing and exits with code `1`.
+
+### Ambiguous lines
+
+A line is marked ambiguous when two formats match it cleanly:
+
+- `host:port:user:password` also reads as `user:password:host:port` because fields 2 and 4 are both valid port numbers, such as `203.0.113.7:8080:198.51.100.9:3128` or `proxy.example.com:8080:alice:12345`.
+- A line containing `@` reads validly as both `host:port:user:password` and `user:password@host:port`, such as `proxy.example.com:8080:alice:p@203.0.113.7:3128`.
+
+Ekorre never guesses. To resolve an ambiguous row in the CLI, rewrite that line in URI form (`http://user:password@host:port`). In `ekorre-ui` (**Paste a list**), click the button for the `host:port` reading you intend.
+
+### Duplicate rows
+
+Ekorre skips a row as a duplicate when an earlier line in the list or an already saved static proxy has the exact same scheme, host (case-insensitive), port, username, and password.
+
+Rows that share a host and port but differ in scheme, username, or password count as separate exits because many providers encode countries in the login.
+
+### Invalid row errors
+
+| Error message | Cause and fix |
+| --- | --- |
+| `use http, https, socks4 or socks5` | Unknown scheme before `://`. Replace the scheme with a supported protocol. |
+| `the port is missing` | Host has no `:port` suffix. Append a port from `1` to `65535`. |
+| `the port must be a number from 1 to 65535` | Port is `0`, above `65535`, non-numeric, or followed by a path such as `/path`. |
+| `the host is not a valid name or address, and an IPv6 address needs brackets` | Host contains invalid characters, an incomplete numeric address like `1.2.3`, a label longer than 63 characters, or an unbracketed IPv6 address. |
+| `the login has a bad % code or a control character` | Invalid percent-escape, non-UTF-8 byte sequence after percent-decoding, or an ASCII control character in the username or password. |
+| `this proxy is already in the list` | Identical scheme, host, port, username, and password already exist in this list or in your saved proxies. |
+
+## Probe imported proxies
+
+Run `ekorre probe` after importing to check what each proxy supports and to observe its exit IP address. Probing sends a small amount of traffic through each proxy.
+
+To test every configured proxy and account:
+
+```sh
+ekorre probe
+```
+
+```text title="Output"
+203.0.113.7:1080 (6f0c9a52)
+  TCP         works
+  Remote DNS  works
+  UDP         failed: the proxy does not carry UDP
+  Port 22     failed: the provider refuses port 22
+  Port 80     works
+  Port 443    works
+  Port 587    failed: the provider refuses port 587
+  Port 993    failed: the provider refuses port 993
+  Exit        198.51.100.24, Sweden
+```
+
+To test a single proxy, list IDs with `ekorre sources` and pass the full UUID or its short prefix:
+
+```sh
+ekorre sources
+ekorre probe 6f0c9a52
+```
+
+For each proxy, `ekorred` checks five things:
+
+1. **TCP and remote DNS.** Connects to the hostname from `exit_check_url` (default `www.cloudflare.com:443`). If that destination fails, `ekorred` retries TCP directly to `1.1.1.1:443` to distinguish a DNS failure from an unreachable proxy.
+2. **UDP.** Attempts SOCKS5 `UDP ASSOCIATE` and sends a DNS root query to `9.9.9.9:53` with a 5-second timeout. HTTP, HTTPS, and SOCKS4 proxies report `the proxy does not carry UDP`.
+3. **Common ports.** Tests TCP connections to ports `22`, `80`, `443`, `587`, and `993` against the exit-check host with a 5-second timeout. Explicit provider refusals appear as `failed`. Timeouts or unreachable hosts appear as `not tested`.
+4. **Observed exit country.** Requests `exit_check_url` through the proxy, extracts the exit IP address, and looks up its country in the local DB-IP database.
+
+If you tagged a proxy with `--country` and the DB-IP database maps its exit IP to a different country, `ekorre countries` marks the country as `exit IP mapped to another country`.
+
+That disputed status informs you and never deletes the proxy or triggers failover, because GeoIP databases often lag behind residential IP assignments.
+
+## Next steps
+
+<Cards>
+  <Card title="Provider accounts" href="/docs/guides/provider-accounts" description="Add one multi-country gateway account instead of importing separate static lines." />
+  <Card title="Desktop app and kill switch" href="/docs/guides/desktop-and-kill-switch" description="Connect to an imported country and verify full-device protection." />
+</Cards>

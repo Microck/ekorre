@@ -1,0 +1,137 @@
+[
+  {
+    "id": "decodo-residential",
+    "name": "Decodo residential",
+    "schemes": [
+      "http",
+      "https",
+      "socks5"
+    ],
+    "rotating": {
+      "endpoint": "gate.decodo.com:7000",
+      "username": "user-{username}-country-{country}",
+      "password": "{password}"
+    },
+    "sticky": {
+      "endpoint": "gate.decodo.com:7000",
+      "username": "user-{username}-country-{country}-session-{session}-sessionduration-1440",
+      "password": "{password}"
+    },
+    "documented_ports": [
+      80,
+      443
+    ],
+    "docs_url": "https://help.decodo.com/docs/residential-proxy-advanced-parameters"
+  },
+  {
+    "id": "oxylabs-residential",
+    "name": "Oxylabs residential",
+    "schemes": [
+      "http",
+      "https",
+      "socks5"
+    ],
+    "rotating": {
+      "endpoint": "pr.oxylabs.io:7777",
+      "username": "customer-{username}-cc-{country_upper}",
+      "password": "{password}"
+    },
+    "sticky": {
+      "endpoint": "pr.oxylabs.io:7777",
+      "username": "customer-{username}-cc-{country_upper}-sessid-{session}-sesstime-1440",
+      "password": "{password}"
+    },
+    "documented_ports": [
+      80,
+      443
+    ],
+    "docs_url": "https://developers.oxylabs.io/products/proxies/residential-proxies/location-settings"
+  },
+  {
+    "id": "brightdata-residential",
+    "name": "Bright Data residential",
+    "schemes": [
+      "http",
+      "https",
+      "socks5"
+    ],
+    "rotating": {
+      "endpoint": "brd.superproxy.io:44445",
+      "scheme_endpoints": {
+        "socks5": "brd.superproxy.io:22228"
+      },
+      "username": "{username}-country-{country}",
+      "password": "{password}"
+    },
+    "sticky": {
+      "endpoint": "brd.superproxy.io:44445",
+      "scheme_endpoints": {
+        "socks5": "brd.superproxy.io:22228"
+      },
+      "username": "{username}-country-{country}-session-{session}",
+      "password": "{password}"
+    },
+    "documented_ports": [
+      80,
+      443,
+      1962,
+      1969,
+      2000,
+      4430,
+      4433,
+      4443,
+      4444,
+      5678,
+      8080,
+      8443
+    ],
+    "docs_url": "https://docs.brightdata.com/proxy-networks/config-options"
+  },
+  {
+    "id": "iproyal-residential",
+    "name": "IPRoyal residential",
+    "schemes": [
+      "http",
+      "https",
+      "socks5"
+    ],
+    "rotating": {
+      "endpoint": "geo.iproyal.com:12321",
+      "username": "{username}",
+      "password": "{password}_country-{country}"
+    },
+    "sticky": {
+      "endpoint": "geo.iproyal.com:12321",
+      "username": "{username}",
+      "password": "{password}_country-{country}_session-{session}_lifetime-7d"
+    },
+    "documented_ports": [
+      53,
+      80,
+      443,
+      853,
+      5228
+    ],
+    "docs_url": "https://docs.iproyal.com/proxies/residential/proxy/location"
+  },
+  {
+    "id": "webshare-residential",
+    "name": "Webshare residential",
+    "schemes": [
+      "http",
+      "socks5"
+    ],
+    "rotating": {
+      "endpoint": "p.webshare.io:80",
+      "username": "{username}-{country}-rotate",
+      "password": "{password}"
+    },
+    "sticky": {
+      "endpoint": "p.webshare.io:80",
+      "username": "{username}-{country}-{session}",
+      "password": "{password}"
+    },
+    "documented_ports": [],
+    "docs_url": "https://apidocs.webshare.io/proxy-connection"
+  }
+]

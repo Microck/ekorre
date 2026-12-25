@@ -1,0 +1,43 @@
+[Unit]
+Description=Ekorre service
+Documentation=https://github.com/Microck/ekorre
+# nftables.service usually clears every table when it starts, so the rules of Ekorre come after it.
+After=ekorre-boot-block.service nftables.service firewalld.service systemd-resolved.service dbus.service
+# A stopped service leaves the traffic blocked, so systemd never gives up on it.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/ekorred
+Restart=always
+RestartSec=1
+
+StateDirectory=ekorre
+StateDirectoryMode=0700
+RuntimeDirectory=ekorre
+# Up to 8192 sessions in the tunnel, with six descriptors each.
+LimitNOFILE=65536
+
+# Firewall, routes and the tunnel, and running gsettings or kwriteconfig6 as the desktop user.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID
+NoNewPrivileges=yes
+# /etc stays writable, because the tunnel replaces /etc/resolv.conf where systemd-resolved does not
+# run.
+ProtectSystem=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectClock=yes
+# ProtectClock= allows only the clock devices in some versions of systemd. The tunnel needs this one.
+DeviceAllow=/dev/net/tun rw
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

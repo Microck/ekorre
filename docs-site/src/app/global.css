@@ -1,0 +1,113 @@
+@import 'tailwindcss';
+@import 'fumadocs-ui/css/neutral.css';
+@import 'fumadocs-ui/css/preset.css';
+
+/*
+ * Ekorre colors. The dark theme uses the `bark` and `acorn` ramps of ../assets/theme.json.
+ * The app has no light theme, so the light one is built here from the same hues (50 to 75).
+ *
+ * `pnpm check:contrast` reads this file and fails when a pair drops below WCAG 2.2 AA, so keep every
+ * value a plain `oklch(L C H)` or `oklch(L C H / A)`.
+ */
+@theme {
+  --color-fd-background: oklch(0.982 0.012 75);
+  --color-fd-foreground: oklch(0.25 0.03 50);
+  --color-fd-card: oklch(0.965 0.017 72);
+  --color-fd-card-foreground: oklch(0.25 0.03 50);
+  --color-fd-popover: oklch(0.99 0.008 75);
+  --color-fd-popover-foreground: oklch(0.25 0.03 50);
+  --color-fd-muted: oklch(0.945 0.02 70);
+  --color-fd-muted-foreground: oklch(0.44 0.04 50);
+  --color-fd-secondary: oklch(0.935 0.023 70);
+  --color-fd-secondary-foreground: oklch(0.29 0.035 50);
+  --color-fd-accent: oklch(0.905 0.035 65);
+  --color-fd-accent-foreground: oklch(0.25 0.03 50);
+  --color-fd-border: oklch(0.61 0.045 55);
+  --color-fd-primary: oklch(0.45 0.085 50);
+  --color-fd-primary-foreground: oklch(0.985 0.007 60);
+  --color-fd-ring: oklch(0.535 0.099 50);
+  --color-fd-overlay: oklch(0.25 0.03 50 / 0.3);
+}
+
+.dark,
+.dark #nd-sidebar {
+  --color-fd-muted: oklch(0.299 0.032 50);
+  --color-fd-muted-foreground: oklch(0.77 0.03 54);
+  --color-fd-secondary: oklch(0.299 0.032 50);
+}
+
+.dark {
+  --color-fd-background: oklch(0.22 0.019 50);
+  --color-fd-foreground: oklch(0.95 0.014 55);
+  --color-fd-card: oklch(0.257 0.024 50);
+  --color-fd-card-foreground: oklch(0.95 0.014 55);
+  --color-fd-popover: oklch(0.257 0.024 50);
+  --color-fd-popover-foreground: oklch(0.95 0.014 55);
+  --color-fd-secondary-foreground: oklch(0.95 0.014 55);
+  --color-fd-accent: oklch(0.345 0.04 50);
+  --color-fd-accent-foreground: oklch(0.95 0.014 55);
+  --color-fd-border: oklch(0.585 0.042 50);
+  --color-fd-primary: oklch(0.79 0.09 50);
+  --color-fd-primary-foreground: oklch(0.179 0.013 55);
+  --color-fd-ring: oklch(0.79 0.09 50);
+  --color-fd-overlay: oklch(0.12 0.01 55 / 0.55);
+}
+
+/* Callouts and diffs. Each hue stays at least 15 degrees away from the chestnut primary (50). */
+@theme static {
+  --color-fd-info: oklch(0.5 0.09 240);
+  --color-fd-warning: oklch(0.55 0.11 78);
+  --color-fd-error: oklch(0.5 0.17 27.5);
+  --color-fd-success: oklch(0.505 0.142 147);
+  --color-fd-idea: oklch(0.56 0.11 95);
+  --color-fd-diff-remove: oklch(0.572 0.195 27.5 / 0.12);
+  --color-fd-diff-remove-symbol: oklch(0.5 0.17 27.5);
+  --color-fd-diff-add: oklch(0.535 0.15 147 / 0.12);
+  --color-fd-diff-add-symbol: oklch(0.465 0.13 147);
+}
+
+.dark {
+  --color-fd-info: oklch(0.76 0.09 240);
+  --color-fd-warning: oklch(0.8 0.155 82);
+  --color-fd-error: oklch(0.7 0.185 27);
+  --color-fd-success: oklch(0.74 0.18 150);
+  --color-fd-idea: oklch(0.86 0.12 98);
+  --color-fd-diff-remove: oklch(0.67 0.2 27 / 0.16);
+  --color-fd-diff-remove-symbol: oklch(0.76 0.13 32);
+  --color-fd-diff-add: oklch(0.74 0.18 150 / 0.13);
+  --color-fd-diff-add-symbol: oklch(0.82 0.16 150);
+}
+
+/* Both variables come from `next/font/local` in the root layout. */
+@theme inline {
+  --font-sans: var(--font-schibsted-grotesk), system-ui, sans-serif;
+  --font-mono: var(--font-commit-mono), ui-monospace, monospace;
+}
+
+/* Pele draws the Mermaid diagrams as SVG on the server and reads these. */
+.pele {
+  --pele-font: var(--font-schibsted-grotesk);
+  --pele-font-mono: var(--font-commit-mono);
+  --pele-bg: var(--color-fd-background);
+  --pele-fg: var(--color-fd-foreground);
+  --pele-muted: var(--color-fd-muted-foreground);
+  --pele-line: var(--color-fd-muted-foreground);
+  --pele-surface: var(--color-fd-card);
+  --pele-surface-alt: var(--color-fd-secondary);
+  --pele-border: var(--color-fd-border);
+  --pele-accent: var(--color-fd-primary);
+}
+
+/* Fumadocs fades removed lines to 70%, which takes comments in them below 4.5:1. */
+.shiki .diff.remove {
+  opacity: 1 !important;
+}
+
+html {
+  scrollbar-gutter: stable;
+}
+
+html > body[data-scroll-locked] {
+  margin-right: 0px !important;
+  --removed-body-scroll-bar-size: 0px !important;
+}

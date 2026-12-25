@@ -1,0 +1,25 @@
+cask "ekorre" do
+  arch arm: "arm64", intel: "x64"
+
+  version "@VERSION@"
+  sha256 arm:   "@SHA256_MACOS_ARM64@",
+         intel: "@SHA256_MACOS_X64@"
+
+  url "https://github.com/Microck/ekorre/releases/download/v#{version}/ekorre-#{version}-macos-#{arch}.dmg"
+  name "Ekorre"
+  desc "Route your whole computer through proxies you already own"
+  homepage "https://ekorre.micr.dev"
+
+  depends_on macos: ">= :monterey"
+
+  app "Ekorre.app"
+  binary "#{appdir}/Ekorre.app/Contents/MacOS/ekorre"
+  binary "#{appdir}/Ekorre.app/Contents/MacOS/ekorre-nmh"
+
+  caveats <<~EOS
+    To install the privileged daemon service, follow:
+      https://ekorre.micr.dev/docs/guides/packaging-and-services/
+  EOS
+
+  zap trash: "~/Library/Application Support/Ekorre"
+end

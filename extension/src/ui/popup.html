@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Ekorre</title>
+    <link rel="stylesheet" href="ui.css" />
+  </head>
+  <body class="popup">
+    <div id="home" class="view">
+      <header class="bar">
+        <img id="logo" class="squirrel" alt="" />
+        <h1 class="wordmark">Ekorre</h1>
+        <button type="button" class="icon-button" data-open-options aria-label="Proxies and settings">
+          <i class="icon gear"></i>
+        </button>
+      </header>
+      <!-- `data-status` arrives with the first state. Until then nothing here claims one. -->
+      <main id="canvas" class="canvas">
+        <div id="pin" class="pin" aria-hidden="true" hidden>
+          <i class="halo"></i>
+          <i class="spot"></i>
+          <i class="tail"></i>
+          <i class="disc"><img class="squirrel" alt="" /></i>
+        </div>
+        <section class="panel" aria-label="Connection">
+          <div class="words" role="status">
+            <p id="title" class="state"></p>
+            <h2 id="place" class="place"></h2>
+            <p id="address" class="address"></p>
+            <div id="details" class="sentences"></div>
+          </div>
+          <p id="problem" class="problem" role="alert"></p>
+          <div class="actions">
+            <button id="switch" type="button" class="secondary with-chevron">
+              Switch country<i class="icon chevron-right"></i>
+            </button>
+            <button id="import" type="button" class="primary" data-open-options>Import proxies</button>
+            <div class="pair">
+              <button id="connect" type="button" class="connect"></button>
+              <button id="disconnect" type="button" class="danger"></button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <div id="countries" class="view" hidden>
+      <header class="bar">
+        <button id="back" type="button" class="icon-button" aria-label="Back">
+          <i class="icon chevron-left"></i>
+        </button>
+        <h1>Switch country</h1>
+      </header>
+      <main class="picker">
+        <label class="search">
+          <i class="icon search-icon"></i>
+          <input id="search" type="search" placeholder="Sweden or SE" aria-label="Search countries" />
+        </label>
+        <div id="list" class="list"></div>
+      </main>
+      <footer class="credit">
+        <a href="https://db-ip.com" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a>
+      </footer>
+    </div>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

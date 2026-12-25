@@ -1,0 +1,179 @@
+---
+title: Packaging and services
+description: Install, authorize, and remove the ekorred background service on Linux, macOS, and Windows.
+---
+
+Install `ekorred` as a system service, authorize your user account to control it, and uninstall it without leaving firewall rules behind.
+
+## Prerequisites and verification status
+
+Download packaged builds from [GitHub Releases](https://github.com/Microck/ekorre/releases/latest), or build `ekorred` from source (`cargo build --release`) and download the country database with `scripts/fetch-geoip.sh`. On hosts without `git` on `PATH`, set `GIT_HASH=unknown` when building (`tun2proxy` 0.8.10 reads it at compile time).
+
+| Operating system | Service files | Verification status |
+| --- | --- | --- |
+| Linux | `packaging/linux/ekorred.service`, `packaging/linux/ekorre-boot-block.service`, `packaging/linux/package.sh` | Verified in rootless network namespaces (`scripts/test-netns.sh`), a real-kernel container against a live proxy, and Debian 12 PID 1 `systemd` containers (`.deb` install, unit verify, boot-block across reboot, `nft` flush recovery, `SIGKILL` restart, and `reset-network`). |
+| macOS | `packaging/macos/com.ekorre.daemon.plist`, `packaging/macos/bundle.sh` | Verified live on a macOS 27.2.1 ARM64 VM (`Ekorre.app` + `.dmg`, `launchctl bootstrap`, `KeepAlive` respawn, `event=Woke` on pause/resume, live GUI/menu bar tray, `pf`, `utun`, routes, `SCDynamicStore` DNS, `networksetup`, System Keychain, `ekorre-nmh`, `bootout`, and `reset-network`). |
+| Windows | `packaging/windows/install-service.ps1`, `packaging/windows/installer.nsi` | Verified live on a Windows 11 Pro 26H2 ARM64 VM (`install-service.ps1`, `Ekorre` service, ACL hardening, DPAPI, WFP runtime and boot-block filters across a real power-cycle reboot, in-process COM/WMI Hyper-V policy guard, Wintun, WinINET, live GUI/tray, Microsoft Edge paired extension, and `-Uninstall`). Live nested Hyper-V/WSL2 guest packets and hardware S3 sleep/wake remain unavailable inside the VM hypervisor. |
+
+<Callout type="warn" title="Do not enable ekorred over SSH without console access">
+`ekorred` modifies firewall rules, routes, and DNS settings. Starting or connecting through the service over SSH or RDP can disconnect your remote session and lock you out.
+</Callout>
+
+## Install, authorize, and remove `ekorred`
+
+<Tabs items={['Linux', 'macOS', 'Windows']}>
+  <Tab>
+
+### Dependencies and file locations
+
+- Install `nftables` because `ekorred` invokes `nft` directly.
+- For `system-proxy` mode, install `gsettings` (GNOME) or `kwriteconfig6` (KDE) when using those desktops.
+- Copy `ekorred` to `/usr/bin/ekorred`.
+- Copy `data/geoip/dbip-country-lite.mmdb` to `/usr/share/ekorre/dbip-country-lite.mmdb`.
+- Copy `packaging/linux/ekorred.service` and `packaging/linux/ekorre-boot-block.service` to `/usr/lib/systemd/system/`.
+
+`ekorred.service` runs with `Type=notify`, `Restart=always`, `StartLimitIntervalSec=0`, `LimitNOFILE=65536` (supporting up to 8,192 tunnel sessions), `StateDirectory=ekorre` (`0700`), `RuntimeDirectory=ekorre`, `DeviceAllow=/dev/net/tun rw`, and `CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID`.
+
+### Enable the service and authorize a user
+
+Reload systemd, enable both units, and authorize your desktop user:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now ekorre-boot-block.service ekorred.service
+sudo ekorred authorize alice
+```
+
+```text title="Output"
+alice may control Ekorre.
+```
+
+Authorized users take effect immediately on Linux because `ekorred` checks `access.json` on each socket connection.
+
+`ekorre-boot-block.service` runs before `network-pre.target` and loads `/var/lib/ekorre/boot.nft` when that file exists. `ekorred` writes `boot.nft` while `auto_connect` or `block_when_disconnected` is enabled in tunnel mode.
+
+If `nftables.service` flushes all tables during a reload, `ekorred` detects the change through `nft monitor`, reloads its rules, and re-checks the exit IP.
+
+### Uninstall on Linux
+
+Stop and disable both units, then clear every firewall rule, route, and DNS change:
+
+```sh
+sudo systemctl disable --now ekorred.service ekorre-boot-block.service
+sudo ekorred reset-network
+```
+
+```text title="Output"
+Ekorre's rules, routes and settings are gone.
+```
+
+Do not skip `ekorred reset-network`. Stopping `ekorred` while connected intentionally leaves the firewall table loaded.
+
+  </Tab>
+  <Tab>
+
+### File locations and ownership
+
+- Copy `ekorred` and `dbip-country-lite.mmdb` into `/Library/Application Support/Ekorre/bin/`.
+- Copy `packaging/macos/com.ekorre.daemon.plist` to `/Library/LaunchDaemons/com.ekorre.daemon.plist`.
+- Set ownership on both the binary and the plist to `root:wheel`, or `launchd` refuses to load the daemon:
+
+```sh
+sudo chown root:wheel "/Library/Application Support/Ekorre/bin/ekorred" /Library/LaunchDaemons/com.ekorre.daemon.plist
+```
+
+`com.ekorre.daemon.plist` runs `ekorred` with `RunAtLoad`, `KeepAlive`, a file descriptor limit (`NumberOfFiles`) of `65536`, and error logs written to `/Library/Logs/Ekorre.log`.
+
+### Load the daemon and authorize a user
+
+```sh
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.ekorre.daemon.plist
+sudo "/Library/Application Support/Ekorre/bin/ekorred" authorize alice
+```
+
+```text title="Output"
+alice may control Ekorre.
+```
+
+Authorized users take effect immediately on macOS.
+
+<Callout type="info" title="No pre-daemon boot block on macOS">
+macOS does not load a persistent `pf` anchor before `ekorred` starts after boot. Traffic is unprotected between boot and daemon startup.
+</Callout>
+
+### Uninstall on macOS
+
+Unload the daemon and run `reset-network` to clear `pf` rules, routes, DNS overrides, and `networksetup` proxy settings:
+
+```sh
+sudo launchctl bootout system/com.ekorre.daemon
+sudo "/Library/Application Support/Ekorre/bin/ekorred" reset-network
+```
+
+```text title="Output"
+Ekorre's rules, routes and settings are gone.
+```
+
+  </Tab>
+  <Tab>
+
+### File locations
+
+Place these four files in the same folder:
+
+- `ekorred.exe`
+- Signed `wintun.dll`
+- `dbip-country-lite.mmdb`
+- `packaging/windows/install-service.ps1`
+
+### Install the service and authorize a user
+
+Run `install-service.ps1` from an elevated PowerShell prompt:
+
+```powershell
+.\install-service.ps1
+```
+
+By default, the script installs `ekorred.exe` from its own folder and authorizes the user running PowerShell. If you elevate through a separate administrator account, pass the desktop user's SID explicitly:
+
+```powershell
+.\install-service.ps1 -UserSid S-1-5-21-3623811015-3361044348-30300820-1013
+```
+
+The installer hardens `%ProgramData%\Ekorre` before starting the service:
+
+- Rejects reparse points on the directory or any file inside it.
+- Takes ownership for `Administrators` and replaces the ACL in one `Set-Acl` call so only `SYSTEM` and `Administrators` have full control with inheritance disabled.
+- Deletes all files if a non-admin account created `%ProgramData%\Ekorre`, deletes any individual file not owned by `SYSTEM` or `Administrators`, and resets `access.json` to `-UserSid` while preserving valid admin-owned config across reinstalls.
+- Registers the `Ekorre` service (`ekorred.exe service`) with automatic startup and crash recovery via `sc.exe failure`.
+
+To authorize another user later, run `ekorred.exe authorize <SID>` with a SID starting with `S-1-`, then restart the `Ekorre` service.
+
+Windows builds the named pipe DACL at startup, so new users take effect only after a restart.
+
+### Uninstall on Windows
+
+Run the installer with `-Uninstall` in an elevated PowerShell prompt:
+
+```powershell
+.\install-service.ps1 -Uninstall
+```
+
+This stops and deletes the `Ekorre` service and runs `ekorred.exe reset-network` to remove WFP filters, Hyper-V firewall blocks, pinned routes, and WinINET proxy settings while keeping your configuration files.
+
+  </Tab>
+</Tabs>
+
+## Crash and reboot recovery
+
+When `ekorred` starts and finds its firewall policy already loaded (after a crash or boot blocking), it tightens the block, restores stale network state, and reconnects to `connection.json`.
+
+If no active connection was saved, `ekorred` connects to `auto_connect` when configured, or releases the firewall if neither applies and `block_when_disconnected` is off.
+
+## Required notices for redistributed packages
+
+Every distributed Ekorre package must:
+
+- Display the credit **IP Geolocation by DB-IP** linked to `https://db-ip.com` (CC BY 4.0).
+- Ship `assets/fonts/schibsted-grotesk-OFL.txt` and `assets/fonts/commit-mono-OFL.txt` alongside the bundled fonts.
+- Include the Wintun GPL-2.0 license text alongside `wintun.dll` in Windows bundles.

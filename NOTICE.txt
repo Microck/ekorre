@@ -1,0 +1,29 @@
+Ekorre Third-Party Notices and Credits
+======================================
+
+Ekorre itself is licensed under the GNU Affero General Public License v3.0
+(AGPL-3.0-only). See LICENSE for the full license text.
+
+1. IP Geolocation by DB-IP
+   Source:  https://db-ip.com
+   File:    dbip-country-lite.mmdb
+   License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+            https://creativecommons.org/licenses/by/4.0/
+
+2. Schibsted Grotesk
+   File:    assets/fonts/schibsted-grotesk.woff2
+   License: SIL Open Font License 1.1 (see schibsted-grotesk-OFL.txt)
+
+3. Commit Mono
+   File:    assets/fonts/commit-mono.woff2
+   License: SIL Open Font License 1.1 (see commit-mono-OFL.txt)
+
+4. Wintun (Windows release bundles only)
+   Source:  https://www.wintun.net/
+   File:    wintun.dll (signed prebuilt binary from WireGuard LLC)
+   License: GNU General Public License v2.0 (GPL-2.0)
+
+5. Rust and JavaScript dependencies
+   Ekorre links `tun2proxy` (MIT) and its transitive dependency `socks5-impl`
+   (GPL-3.0-or-later), which is compatible with Ekorre's AGPL-3.0-only license.
+   Full dependency versions are pinned in Cargo.lock and extension/bun.lock.

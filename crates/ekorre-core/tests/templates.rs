@@ -1,0 +1,256 @@
+//! Section 4.3 of the contract, through the fixtures that the extension also runs.
+
+use std::collections::BTreeMap;
+
+use ekorre_core::{
+    AccountSpec, CountryCode, EndpointTemplate, ProviderTemplate, Scheme, Secret, SessionMode,
+    SessionToken, TemplateError, documented_ports_notice, provider_presets,
+};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fixtures {
+    presets: Vec<PresetCase>,
+    custom: Vec<CustomCase>,
+    unresolvable: Vec<ErrorCase>,
+    invalid: Vec<InvalidCase>,
+}
+
+#[derive(Deserialize)]
+struct PresetCase {
+    preset: String,
+    #[serde(flatten)]
+    account: Account,
+    expected: Expected,
+}
+
+#[derive(Deserialize)]
+struct CustomCase {
+    template: ProviderTemplate,
+    #[serde(flatten)]
+    account: Account,
+    expected: Expected,
+}
+
+#[derive(Deserialize)]
+struct ErrorCase {
+    template: ProviderTemplate,
+    #[serde(flatten)]
+    account: Account,
+    error: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InvalidCase {
+    template: ProviderTemplate,
+    error: String,
+}
+
+#[derive(Deserialize)]
+struct Account {
+    session: SessionMode,
+    scheme: Scheme,
+    username: String,
+    password: Secret,
+    port: Option<u16>,
+    country: CountryCode,
+    token: String,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Expected {
+    host: String,
+    port: u16,
+    credentials: Option<Login>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Login {
+    username: String,
+    password: String,
+}
+
+fn fixtures() -> Fixtures {
+    serde_json::from_str(include_str!("../../../fixtures/template-cases.json")).unwrap()
+}
+
+fn spec(template: ProviderTemplate, account: &Account) -> AccountSpec {
+    AccountSpec {
+        template,
+        scheme: account.scheme,
+        username: account.username.clone(),
+        port: account.port,
+        countries: vec![account.country],
+        session: account.session,
+    }
+}
+
+fn check_expansion(template: ProviderTemplate, account: &Account, expected: &Expected) {
+    let name = template.id.clone();
+    let source = spec(template, account);
+    assert_eq!(source.validate(), Ok(()), "{name}");
+    let token: SessionToken = account.token.parse().unwrap();
+    let proxy = source
+        .resolve(account.country, &token, &account.password)
+        .unwrap();
+    assert_eq!(proxy.scheme, account.scheme);
+    let actual = Expected {
+        host: proxy.host,
+        port: proxy.port,
+        credentials: proxy.credentials.map(|login| Login {
+            username: login.username,
+            password: login.password.expose().to_owned(),
+        }),
+    };
+    assert_eq!(&actual, expected, "{name}");
+}
+
+/// The names that `template-cases.json` uses.
+fn code(error: &TemplateError) -> &'static str {
+    match error {
+        TemplateError::UnknownPlaceholder(_) => "unknown_placeholder",
+        TemplateError::StrayBrace => "stray_brace",
+        TemplateError::NoCountry => "no_country",
+        TemplateError::SessionInRotating => "session_in_rotating",
+        TemplateError::NoSessionInSticky => "no_session_in_sticky",
+        TemplateError::NoScheme => "no_scheme",
+        TemplateError::BadEndpoint => "bad_endpoint",
+        TemplateError::SchemeEndpointNotOffered(_) => "scheme_endpoint_not_offered",
+        TemplateError::SchemeNotOffered => "scheme_not_offered",
+        TemplateError::PortMissing => "port_missing",
+        TemplateError::StickyUnsupported => "sticky_unsupported",
+        TemplateError::NoCountries => "no_countries",
+    }
+}
+
+#[test]
+fn every_preset_expands_to_the_login_its_provider_documents() {
+    let presets = provider_presets();
+    for case in fixtures().presets {
+        let preset = presets
+            .iter()
+            .find(|preset| preset.id == case.preset)
+            .unwrap();
+        check_expansion(preset.clone(), &case.account, &case.expected);
+    }
+}
+
+#[test]
+fn every_preset_has_a_fixture_for_each_form() {
+    let cases = fixtures().presets;
+    for preset in provider_presets() {
+        assert_eq!(preset.validate(), Ok(()), "{}", preset.id);
+        for session in [SessionMode::Rotating, SessionMode::Sticky] {
+            assert!(
+                cases
+                    .iter()
+                    .any(|case| case.preset == preset.id && case.account.session == session),
+                "{} {session:?}",
+                preset.id
+            );
+        }
+    }
+}
+
+#[test]
+fn a_custom_template_may_use_placeholders_in_any_field() {
+    for case in fixtures().custom {
+        check_expansion(case.template, &case.account, &case.expected);
+    }
+}
+
+#[test]
+fn an_account_that_does_not_fill_its_template_is_rejected() {
+    for case in fixtures().unresolvable {
+        let error = spec(case.template, &case.account).validate().unwrap_err();
+        assert_eq!(code(&error), case.error);
+    }
+}
+
+#[test]
+fn an_invalid_template_is_rejected_with_its_reason() {
+    for case in fixtures().invalid {
+        let error = case.template.validate().unwrap_err();
+        assert_eq!(code(&error), case.error, "{:?}", case.template);
+    }
+}
+
+#[test]
+fn an_account_needs_a_country() {
+    let mut account = spec(provider_presets().remove(0), &fixtures().presets[0].account);
+    account.countries.clear();
+    assert_eq!(account.validate(), Err(TemplateError::NoCountries));
+}
+
+#[test]
+fn the_error_names_the_unknown_placeholder() {
+    let mut template = provider_presets().remove(0);
+    template.rotating = EndpointTemplate {
+        endpoint: "gate.example.com:80".into(),
+        scheme_endpoints: BTreeMap::new(),
+        username: "{username}-{region}-{country}".into(),
+        password: "{password}".into(),
+    };
+    assert_eq!(
+        template.validate().unwrap_err().to_string(),
+        "the template uses {region}, which is not a placeholder"
+    );
+}
+
+#[test]
+fn session_tokens_are_eight_digits_and_differ() {
+    let tokens: Vec<SessionToken> = (0..50).map(|_| SessionToken::random()).collect();
+    for token in &tokens {
+        assert_eq!(token.as_str().parse(), Ok(token.clone()));
+    }
+    assert!(tokens.iter().any(|token| token != &tokens[0]));
+    for bad in ["", "1234567", "123456789", "1234567a"] {
+        assert!(bad.parse::<SessionToken>().is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_template_says_which_fields_an_account_must_fill() {
+    let uses = |template: &ProviderTemplate| {
+        (
+            template.uses_username(),
+            template.uses_password(),
+            template.uses_port(),
+        )
+    };
+    let mut template = provider_presets().remove(0);
+    assert_eq!(uses(&template), (true, true, false));
+
+    // One use anywhere is enough: in either form, and in the endpoint of a single scheme.
+    template.rotating = EndpointTemplate {
+        endpoint: "{country}.gate.example.com:8000".into(),
+        scheme_endpoints: BTreeMap::new(),
+        username: String::new(),
+        password: String::new(),
+    };
+    assert_eq!(uses(&template), (true, true, false));
+    template.sticky = None;
+    assert_eq!(uses(&template), (false, false, false));
+    template
+        .rotating
+        .scheme_endpoints
+        .insert(Scheme::Socks5, "{country}.gate.example.com:{port}".into());
+    assert_eq!(uses(&template), (false, false, true));
+}
+
+#[test]
+fn a_port_notice_appears_only_when_the_provider_lists_ports() {
+    assert_eq!(documented_ports_notice("Webshare", &[]), None);
+    assert_eq!(
+        documented_ports_notice("Decodo", &[443]).unwrap(),
+        "Decodo opens only port 443 by default. Mail and some apps may not work."
+    );
+    assert_eq!(
+        documented_ports_notice("Decodo", &[53, 80, 443]).unwrap(),
+        "Decodo opens only ports 53, 80 and 443 by default. Mail and some apps may not work."
+    );
+}

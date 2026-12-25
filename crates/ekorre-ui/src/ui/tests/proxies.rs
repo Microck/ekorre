@@ -1,0 +1,151 @@
+//! Adding, checking and removing proxies and accounts.
+
+use super::*;
+
+#[test]
+fn a_pasted_list_shows_problems_at_once_and_adds_only_what_is_clear() {
+    let mut window = open("paste-empty", NORMAL);
+    window.click("paste");
+    window.paste("203.0.113.7:8080:alice:s3cret\nproxy.example.com:8080:alice:12345\n203.0.113.8");
+    window.frame(0.0);
+    let text = words(&window);
+    assert!(text.contains("1 ready, 1 to choose, 1 skipped"), "{text}");
+    assert!(text.contains("Line 3") && text.contains("The port is missing."));
+    assert!(text.contains("Add 1 proxy"));
+
+    scroll_and_click(&mut window, "line-2-0");
+    assert_eq!(window.state.import.counts().ready, 2);
+    window.click("add-pasted");
+    assert!(window.state.is_busy(&Task::Import));
+
+    // The daemon saves what is clear. The bad line stays, and so does the page.
+    let rows = parse_list(&window.state.import.text.text, window.state.import.scheme)
+        .iter()
+        .map(ImportRow::from)
+        .collect();
+    apply(
+        &mut window,
+        Update::Reply(Task::Import, Ok(Reply::Imported(rows))),
+    );
+    assert_eq!(window.state.import.text.text, "203.0.113.8");
+    assert_eq!(window.state.page(), Some(Page::Paste));
+    assert!(words(&window).contains("Added 2 proxies. The lines below were not added."));
+}
+
+#[test]
+fn an_empty_list_says_what_is_missing() {
+    let mut window = open("paste-empty", NORMAL);
+    window.click("add-pasted");
+    assert!(words(&window).contains("Paste at least one proxy."));
+    assert!(!window.state.is_busy(&Task::Import));
+}
+
+#[test]
+fn an_account_is_sent_only_when_it_is_complete() {
+    let mut window = open("account", NORMAL);
+    window.update(|state, _| state.account.countries.clear());
+    window.click("add-account");
+    assert!(words(&window).contains("Choose at least one country."));
+
+    scroll_and_click(&mut window, "open-pick");
+    assert_eq!(window.state.page(), Some(Page::Pick(Pick::Account)));
+    window.click("search");
+    type_text(&mut window, "swed");
+    window.click("pick-SE");
+    key(&mut window, Key::Escape);
+    assert_eq!(window.state.page(), Some(Page::Account));
+    window.click("add-account");
+    assert!(window.state.is_busy(&Task::AddAccount));
+
+    apply(
+        &mut window,
+        Update::Reply(Task::AddAccount, Ok(Reply::Done)),
+    );
+    assert!(window.state.account.password.is_empty());
+    assert_eq!(window.state.page(), Some(Page::Proxies));
+}
+
+#[test]
+fn only_a_single_proxy_can_have_its_country_set() {
+    let mut single = open("proxy", NORMAL);
+    single.click("open-pick");
+    assert_eq!(single.state.page(), Some(Page::Pick(Pick::Proxy(id(1)))));
+    single.click("pick-none");
+    assert!(single.state.is_busy(&Task::SetCountry));
+
+    let account = open("proxy-account", NORMAL);
+    assert!(account.find("open-pick").is_none());
+}
+
+#[test]
+fn removing_a_proxy_needs_an_answer_first() {
+    let mut window = open("remove-question", NORMAL);
+    // Escape answers the question. It does not also leave the page.
+    key(&mut window, Key::Escape);
+    assert_eq!(window.state.confirm, None);
+    assert_eq!(window.state.page(), Some(Page::Proxy(id(1))));
+    scroll_and_click(&mut window, "remove-proxy");
+    scroll_and_click(&mut window, "confirm-no");
+    assert!(!window.state.is_busy(&Task::Remove));
+    scroll_and_click(&mut window, "remove-proxy");
+    scroll_and_click(&mut window, "confirm-yes");
+    assert!(window.state.is_busy(&Task::Remove));
+    apply(
+        &mut window,
+        Update::Reply(Task::Remove, Err("There is no such proxy.".to_owned())),
+    );
+    let text = words(&window);
+    assert!(text.contains("The proxy was not removed. There is no such proxy."));
+}
+
+/// A field that the provider has no use for would only raise questions.
+#[test]
+fn an_account_shows_only_the_fields_that_its_provider_uses() {
+    let fields = |window: &Window| {
+        ["account-username", "account-password", "account-port"]
+            .map(|key| window.find(key).is_some())
+    };
+    let mut window = open("account", NORMAL);
+    assert_eq!(fields(&window), [true, true, false]);
+
+    let mut open_gateway = open("account-no-login", NORMAL);
+    assert_eq!(fields(&open_gateway), [false, false, false]);
+    let text = words(&open_gateway);
+    assert!(!text.contains("Login"), "{text}");
+    assert!(
+        text.contains("se.gate.example.com:7000, no login"),
+        "{text}"
+    );
+    // It has no sticky form either.
+    assert!(open_gateway.find("session").is_none());
+    open_gateway.click("add-account");
+    assert!(open_gateway.state.is_busy(&Task::AddAccount));
+
+    // The user's own template decides while it is typed.
+    window.update(|state, _| {
+        state.account.choose_preset(None);
+        let form = &mut state.account.custom.rotating;
+        form.endpoint = TextEdit::new("gate.example.com:{port}");
+        form.password = TextEdit::new("");
+    });
+    window.frame(0.0);
+    assert_eq!(fields(&window), [true, false, true]);
+    assert!(window.find("session").is_some());
+}
+
+/// Bright Data takes SOCKS5 on a port of its own.
+#[test]
+fn the_example_shows_the_endpoint_of_the_chosen_type() {
+    let mut window = open("account", NORMAL);
+    window.update(|state, _| {
+        let mut presets = state.account.presets.iter();
+        let index = presets.position(|preset| preset.id == "brightdata-residential");
+        state.account.choose_preset(index);
+    });
+    window.frame(0.0);
+    assert!(words(&window).contains("brd.superproxy.io:44445 as "));
+    // HTTP, HTTPS, SOCKS5.
+    scroll_and_click(&mut window, "account-scheme-2");
+    window.frame(0.0);
+    assert!(words(&window).contains("brd.superproxy.io:22228 as "));
+}

@@ -1,0 +1,48 @@
+[package]
+name = "ekorred"
+description = "Privileged Ekorre daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+ekorre-core.workspace = true
+ekorre-net.workspace = true
+getrandom.workspace = true
+interprocess = { workspace = true, features = ["tokio"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sd-notify.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-service.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+ekorre-net = { workspace = true, features = ["testing"] }
+# The namespace lab binds sockets to a network card.
+socket2 = { workspace = true, features = ["all"] }
+tempfile.workspace = true

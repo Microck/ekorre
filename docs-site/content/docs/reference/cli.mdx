@@ -1,0 +1,277 @@
+---
+title: Command line
+description: Every ekorre, ekorred, and ekorre-nmh command, argument, flag, default, and exit code.
+---
+
+Reference for all three Ekorre binaries: `ekorre` (unprivileged CLI), `ekorred` (privileged service), and `ekorre-nmh` (native messaging host and manifest installer).
+
+## `ekorre`
+
+`ekorre` contains no networking code. Every subcommand except `templates` communicates with `ekorred` over the local IPC socket or named pipe.
+
+In debug builds, set `EKORRE_SOCKET` to override the IPC address. Release builds ignore `EKORRE_SOCKET` and always connect to the installed system address.
+
+### JSON output
+
+Every subcommand except `wifi-signin`, `config export`, and `config import` accepts `--json`. With `--json`, `ekorre` prints each IPC `Response` object as one line of JSON so scripts can parse streaming commands such as `status --watch` or multi-source `probe`.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success (also returned if stdout closes with a broken pipe). |
+| `1` | Command failed (invalid input, refused request, I/O error, or daemon `Error` state). |
+| `2` | Invalid command-line arguments or flag values. |
+| `3` | `ekorred` is unreachable, stopped, or refused this user as unauthorized. |
+| `4` | `ekorre connect` finished with traffic in the `Blocked` state. |
+
+### `ekorre status`
+
+Show the current tunnel state, protection level, exit IP, and active timers.
+
+```sh
+ekorre status [--watch] [--json]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--watch` | Off | Subscribe to daemon events and print every status headline (or JSON `Status` response with `--json`) until interrupted. |
+| `--json` | Off | Print JSON `Response::Status` values. |
+
+### `ekorre import`
+
+Import static proxies from a file or standard input, one proxy per line.
+
+```sh
+ekorre import [FILE] [--scheme SCHEME] [--country CC] [--dry-run] [--json]
+```
+
+| Argument or flag | Default | Description |
+| --- | --- | --- |
+| `FILE` | `-` (stdin) | Path to a proxy list file, or `-` to read standard input. |
+| `--scheme <SCHEME>` | `http` | Protocol for lines without an explicit scheme (`http`, `https`, `socks4`, or `socks5`). |
+| `--country <CC>` | None | Two-letter ISO 3166-1 country code (or `XK`) applied to every parsed proxy. Omit to detect via `ekorre probe`. |
+| `--dry-run` | Off | Preview parsed, ambiguous, and invalid rows without saving. |
+| `--json` | Off | Print JSON `Response::ImportReport`. |
+
+Exits with code `1` when zero lines are found or zero lines parse cleanly.
+
+### `ekorre templates`
+
+List built-in provider templates. Runs locally without contacting `ekorred`.
+
+```sh
+ekorre templates [--json]
+```
+
+### `ekorre account add`
+
+Add a multi-country provider account from a built-in preset or custom JSON template file. There is no `--password` flag. Pass the password through a file or standard input.
+
+```sh
+ekorre account add (--template ID | --template-file FILE) [--username NAME] --country CC[,CC...] \
+  [--password-file FILE] [--scheme SCHEME] [--port PORT] [--session sticky|rotating] [--json]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--template <ID>` | None | Preset ID from `ekorre templates`. Conflicts with `--template-file`. |
+| `--template-file <FILE>` | None | Path to a custom JSON template file matching `ekorre templates --json`. Conflicts with `--template`. |
+| `--username <NAME>` | Empty | Provider account username. Required only when the template uses `{username}`. |
+| `--country <CC>` | Required | Comma-separated two-letter country codes, such as `SE,DE`. |
+| `--password-file <FILE>` | `-` (stdin) | File containing the account password, or `-` to read standard input. Skipped when the template omits `{password}`. Strips one trailing newline and rejects empty passwords when required. |
+| `--scheme <SCHEME>` | Template's first scheme | Proxy protocol (`http`, `https`, `socks4`, or `socks5`). Must be listed in the template. |
+| `--port <PORT>` | None | Port number (`1` to `65535`) for templates containing `{port}`. |
+| `--session <MODE>` | `sticky` if template supports it, else `rotating` | Session mode (`sticky` or `rotating`). |
+| `--json` | Off | Print JSON `Response::SourceAdded`. |
+
+### `ekorre sources`
+
+List all saved static proxies and provider accounts with their short IDs, types, usernames, and countries.
+
+```sh
+ekorre sources [--json]
+```
+
+### `ekorre countries`
+
+List available exit countries, proxy counts, and any disputed GeoIP status. Static proxies without a country appear under `-`.
+
+```sh
+ekorre countries [--json]
+```
+
+### `ekorre connect`
+
+Connect to a country and wait until `ekorred` reaches `Connected` or `Blocked`.
+
+```sh
+ekorre connect <CC> [--json]
+```
+
+| Argument or flag | Default | Description |
+| --- | --- | --- |
+| `CC` | Required | Two-letter country code (case-insensitive, such as `SE` or `se`). |
+| `--json` | Off | Print the final JSON `Response::Status`. |
+
+Exits with code `0` when connected, `4` when blocked, and `1` if another client cancels the attempt or `ekorred` enters `Error`.
+
+### `ekorre disconnect`
+
+Disconnect the active tunnel or system proxy and wait until `ekorred` reaches `Disconnected`.
+
+```sh
+ekorre disconnect [--json]
+```
+
+### `ekorre probe`
+
+Test TCP connectivity, remote DNS resolution, UDP support, common ports (`22`, `80`, `443`, `587`, `993`), and observed exit IP address.
+
+```sh
+ekorre probe [SOURCE_ID] [--country CC] [--json]
+```
+
+| Argument or flag | Default | Description |
+| --- | --- | --- |
+| `SOURCE_ID` | All sources | Full UUID or unambiguous prefix from `ekorre sources`. Omit to probe every saved source sequentially. |
+| `--country <CC>` | Account's first country | Country code to request when probing a provider account. Requires `SOURCE_ID`. |
+| `--json` | Off | Print one JSON `Response::ProbeReport` per probed source. |
+
+### `ekorre usage`
+
+Show estimated bytes sent and received for the active session and the current UTC month, plus remaining monthly cap allowance.
+
+```sh
+ekorre usage [--json]
+```
+
+### `ekorre mode`
+
+Show or change the routing mode. Switching mode while connected automatically reconnects to the active country.
+
+```sh
+ekorre mode [tunnel|system-proxy] [--json]
+```
+
+| Argument or flag | Default | Description |
+| --- | --- | --- |
+| `MODE` | Show current | `tunnel` routes the whole device with a firewall kill switch. `system-proxy` sets OS proxy settings with no firewall. |
+| `--json` | Off | Print JSON `Response::Settings`. |
+
+### `ekorre wifi-signin`
+
+Temporarily permit direct DNS (port `53`) and web ports (`80`, `443`, `8080`, `8443`) to complete a captive Wi-Fi portal, then reconnect automatically. Valid only while `ekorred` is in `Connecting` or `Blocked` state.
+
+```sh
+ekorre wifi-signin [--minutes 1..=10]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--minutes <N>` | `5` | Duration in minutes (`1` to `10`). |
+
+### `ekorre settings`
+
+Show all settings, or update one or more settings in one call.
+
+```sh
+ekorre settings [--lan on|off] [--block-when-disconnected on|off] [--failover on|off] \
+  [--cap SIZE|off] [--auto-connect CC|off] [--exit-check-url URL] [--json]
+```
+
+| Flag | Values | Default setting | Description |
+| --- | --- | --- | --- |
+| `--lan <ON\|OFF>` | `on`, `off` | `on` | Allow direct access to local network IP ranges while connected. |
+| `--block-when-disconnected <ON\|OFF>` | `on`, `off` | `off` | Keep traffic blocked while disconnected in `tunnel` mode. |
+| `--failover <ON\|OFF>` | `on`, `off` | `on` | Try another proxy in the same country on failure (disabled for sticky accounts). |
+| `--cap <SIZE>` | Decimal `MB`, `GB`, `TB` (up to `1000 TB`), or `off` | `off` | Monthly data cap in decimal units (`500MB`, `50GB`, `1.5TB`). Rejects binary units such as `GiB`. |
+| `--auto-connect <CC>` | Two-letter country code or `off` | `off` | Country to connect to when `ekorred` starts. |
+| `--exit-check-url <URL>` | `https://...` URL | `https://www.cloudflare.com/cdn-cgi/trace` | HTTPS endpoint requested through the proxy to detect the exit IP. |
+| `--json` | Flag | Off | Print JSON `Response::Settings`. |
+
+### `ekorre config export`
+
+Export proxies, accounts, and settings as JSON. Passwords are excluded unless `--include-secrets` is set.
+
+```sh
+ekorre config export [FILE] [--include-secrets] [--force]
+```
+
+| Argument or flag | Default | Description |
+| --- | --- | --- |
+| `FILE` | stdout | Output file path. Created with mode `0600` on Unix. Fails if the file already exists unless `--force` is given. |
+| `--include-secrets` | Off | Include saved proxy passwords in the export JSON. |
+| `--force` | Off | Overwrite `FILE` if it already exists. Requires `FILE`. |
+
+### `ekorre config import`
+
+Replace all proxies, accounts, and settings from an exported configuration file.
+
+```sh
+ekorre config import <FILE|-> [--yes]
+```
+
+| Argument or flag | Default | Description |
+| --- | --- | --- |
+| `FILE` | Required | Path to an export JSON file, or `-` to read standard input. |
+| `--yes` | Off | Skip the interactive `[y/N]` confirmation prompt. Required when reading from `-` or when stdin is not a terminal. |
+
+---
+
+## `ekorred`
+
+`ekorred` is the privileged background service. It alone modifies firewall rules, routes, DNS configuration, TUN devices, and desktop proxy settings.
+
+```sh
+ekorred [--socket PATH] [--state-dir FOLDER] [--countries FILE] [COMMAND]
+```
+
+### Global flags
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--socket <PATH>` | Linux: `/run/ekorre/ekorred.sock`, macOS: `/var/run/ekorre/ekorred.sock`, Windows: `\\.\pipe\dev.micr.ekorre` | IPC Unix socket or Windows named pipe path. |
+| `--state-dir <FOLDER>` | Linux: `/var/lib/ekorre`, macOS: `/Library/Application Support/Ekorre`, Windows: `%ProgramData%\Ekorre` | Directory for config, usage, probe history, and secrets. Requires `--socket`. |
+| `--countries <FILE>` | Linux: `/usr/share/ekorre/dbip-country-lite.mmdb`, macOS and Windows: `dbip-country-lite.mmdb` next to `ekorred` | Path to the DB-IP Country Lite `.mmdb` file. |
+
+### Subcommands
+
+| Command | Description |
+| --- | --- |
+| *(none)* | Run the daemon in the foreground until `SIGTERM` or `Ctrl+C`. Notifies systemd via `sd_notify` on Linux when ready. |
+| `ekorred authorize <USER>` | Allow a user to control `ekorred` by adding their UID (Unix, resolved via `id -u`) or SID (Windows, starting with `S-1-`) to `access.json`. |
+| `ekorred reset-network` | Close the tunnel, remove pinned upstream routes, restore desktop proxy settings, clear `connection.json`, disable boot blocking, and open the firewall. Stop `ekorred` before running this command. |
+| `ekorred service` *(Windows only)* | Run `ekorred` under the Windows Service Control Manager. |
+
+### Logging and exit codes
+
+Set `EKORRE_LOG` to `error`, `warn`, `info` (default), `debug`, `trace`, or `off`. Filtering is restricted to `ekorred` and `ekorre_net` so third-party tunnel libraries never log destination hosts or credentials.
+
+`ekorred` exits with `0` on clean exit and `1` on error.
+
+---
+
+## `ekorre-nmh`
+
+`ekorre-nmh` is a dual-mode binary. When launched by Chromium (`chrome-extension://<id>/` argument) or Firefox (`<manifest.json> <addon-id>` arguments), it runs as the stdio native messaging host. When invoked from a shell, it installs, checks, or removes native messaging manifests.
+
+```sh
+ekorre-nmh <install|uninstall|status> [OPTIONS]
+```
+
+### Subcommands and flags
+
+| Command | Flags | Description |
+| --- | --- | --- |
+| `ekorre-nmh install` | `--browser <NAME>` (repeatable), `--user` or `--system`, `--chrome-extension-id <ID>` (repeatable), `--firefox-extension-id <ID>` (repeatable), `--dry-run` | Write native messaging manifests (and Windows registry keys) pointing to the running `ekorre-nmh` binary. |
+| `ekorre-nmh uninstall` | `--browser <NAME>` (repeatable), `--user` or `--system`, `--dry-run` | Remove manifests (and Windows registry keys) written by `install`. |
+| `ekorre-nmh status` | `--browser <NAME>` (repeatable), `--user` or `--system` | Print pairing readiness for each target browser, plus Snap or Flatpak bridge status on Linux. |
+
+### Values and exit codes
+
+- `--browser`: `chrome`, `brave`, `edge`, `firefox`, `librewolf`, or `mullvad-browser`. When omitted, targets every browser detected on the system.
+- `--user` (default) vs `--system`: install for the current user or for every user on the machine (requires administrator privileges).
+- `--chrome-extension-id`: 32 lowercase letters from `a` to `p`.
+- `--firefox-extension-id`: email-style ID (`name@example.com`) or braced UUID (`{0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11}`).
+- Exit codes: `0` when every target browser succeeds or is ready to pair, and `1` when any target browser is missing, unsupported, misconfigured, or fails to write. Always read stdout on both exit codes.
