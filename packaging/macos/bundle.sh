@@ -85,6 +85,10 @@ iconutil -c icns "$iconset" -o "${app}/Contents/Resources/Ekorre.icns"
 
 previous=()
 identity=""
+# The tarball needs copies signed outside the app: codesign ties a main program in a bundle to it.
+loose="${temp}/loose"
+mkdir -p "$loose"
+cp "${app}/Contents/MacOS/"* "$loose/"
 if [[ -n "${MACOS_CERTIFICATE:-}" ]]; then
   keychain="${temp}/signing.keychain-db"
   while IFS= read -r line; do
@@ -103,14 +107,16 @@ if [[ -n "${MACOS_CERTIFICATE:-}" ]]; then
   for bin in ekorred ekorre ekorre-nmh ekorre-ui; do
     codesign --force --options runtime --timestamp \
       --entitlements "${root}/packaging/macos/entitlements.plist" \
-      --sign "$identity" "${app}/Contents/MacOS/${bin}"
+      --sign "$identity" "${loose}/${bin}"
+    cp "${loose}/${bin}" "${app}/Contents/MacOS/${bin}"
   done
   codesign --force --options runtime --timestamp \
     --entitlements "${root}/packaging/macos/entitlements.plist" \
     --sign "$identity" "$app"
 else
   for bin in ekorred ekorre ekorre-nmh ekorre-ui; do
-    codesign --force --sign - "${app}/Contents/MacOS/${bin}"
+    codesign --force --sign - "${loose}/${bin}"
+    cp "${loose}/${bin}" "${app}/Contents/MacOS/${bin}"
   done
   codesign --force --sign - "$app"
 fi
@@ -134,8 +140,14 @@ if [[ -n "$identity" && -n "${APPLE_API_KEY:-}" ]]; then
   xcrun notarytool submit "$dmg" --key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait --timeout 30m
   xcrun stapler staple "$dmg"
   xcrun stapler validate "$dmg"
+  # Apple takes no .tar.gz, and loose programs cannot carry a ticket: Gatekeeper looks theirs up online.
+  ditto -c -k "$loose" "${temp}/loose.zip"
+  xcrun notarytool submit "${temp}/loose.zip" --key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait --timeout 30m \
+    | tee "${temp}/loose.log"
+  # notarytool exits with 0 even when Apple rejects the upload.
+  grep -q "status: Accepted" "${temp}/loose.log"
 fi
 echo "Packaged ${dmg}"
 
 # Also emit the CLI/daemon tarball alongside the DMG.
-"${root}/scripts/package-release.sh" --platform "macos-${arch}" --version "$version" --profile-dir "$profile_dir" --out "$out_dir"
+"${root}/scripts/package-release.sh" --platform "macos-${arch}" --version "$version" --profile-dir "$loose" --out "$out_dir"
