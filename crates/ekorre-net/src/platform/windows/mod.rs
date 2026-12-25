@@ -48,6 +48,8 @@ pub struct Windows {
     pinned: PathBuf,
     /// Exists while the boot block is on, and says whether it lets local traffic through.
     boot_block: PathBuf,
+    /// The firewall settings of WSL that Ekorre changed.
+    guest_block: PathBuf,
     /// The proxy of the user from before Ekorre changed it.
     saved_proxy: PathBuf,
     /// The policy in force and the identifier of the open tunnel.
@@ -61,6 +63,7 @@ impl Windows {
         Ok(Self {
             pinned: state_dir.join("pinned-routes.json"),
             boot_block: state_dir.join("boot-block"),
+            guest_block: state_dir.join("guest-block"),
             saved_proxy: state_dir.join("system-proxy.json"),
             firewall: Mutex::new((FirewallPolicy::Open, None)),
             events: broadcast::Sender::new(16),
@@ -101,7 +104,7 @@ impl PlatformNetwork for Windows {
         // can never show that there is nothing to lift.
         let blocks = *policy != FirewallPolicy::Open;
         if !blocks || old == FirewallPolicy::Open {
-            guard_virtual_machines(blocks).await;
+            guard_virtual_machines(blocks, &self.guest_block).await;
         }
         Ok(())
     }
@@ -111,7 +114,7 @@ impl PlatformNetwork for Windows {
         if !is_loaded {
             // A reboot ends the filters and not the setting of the guests, and nothing else would
             // lift that one until the user connects and disconnects.
-            guard_virtual_machines(false).await;
+            guard_virtual_machines(false, &self.guest_block).await;
         }
         is_loaded
     }
@@ -329,8 +332,10 @@ fn active_vpns() -> Vec<String> {
 /// Traffic of Hyper-V guests and WSL does not pass the filters of the host. Their own firewall
 /// exists since Windows 11 22H2. While Ekorre holds a policy it stops everything, because a guest
 /// would go out directly as soon as the tunnel ends.
-async fn guard_virtual_machines(blocks: bool) {
-    let result = tokio::task::spawn_blocking(move || ffi::set_hyperv_outbound_block(blocks)).await;
+async fn guard_virtual_machines(blocks: bool, ours: &Path) {
+    let ours = ours.to_owned();
+    let result =
+        tokio::task::spawn_blocking(move || ffi::set_hyperv_outbound_block(blocks, &ours)).await;
     match result {
         Ok(Ok(())) => {}
         Ok(Err(_)) | Err(_) if blocks => {

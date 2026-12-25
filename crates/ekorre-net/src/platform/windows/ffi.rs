@@ -5,8 +5,9 @@
 
 use std::{
     ffi::c_void,
-    io,
+    fs, io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    path::Path,
     ptr, slice,
     sync::OnceLock,
 };
@@ -48,6 +49,8 @@ use windows_sys::Win32::{
         },
     },
 };
+
+use crate::private_file::write_private_file;
 
 /// The interface and next hop of a route, for one address family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,7 +362,10 @@ pub(super) fn announce_proxy() {
 /// Sets `DefaultOutboundAction` on every registered `MSFT_NetFirewallHyperVVMSetting` in
 /// `ROOT\StandardCimv2` (`4` = Block, `0` = NotConfigured). Runs in-process over COM/WMI instead
 /// of spawning PowerShell and loading the NetSecurity module.
-pub(super) fn set_hyperv_outbound_block(blocks: bool) -> io::Result<()> {
+///
+/// `ours` lists the settings that Ekorre itself changed, one per line. Only those are ever lifted,
+/// because the user can have a block of their own.
+pub(super) fn set_hyperv_outbound_block(blocks: bool, ours: &Path) -> io::Result<()> {
     // RPC_C_AUTHN_WINNT (10) and RPC_C_AUTHZ_NONE (0) from rpcdce.h.
     const RPC_C_AUTHN_WINNT: u32 = 10;
     const RPC_C_AUTHZ_NONE: u32 = 0;
@@ -392,6 +398,14 @@ pub(super) fn set_hyperv_outbound_block(blocks: bool) -> io::Result<()> {
     } else {
         ACTION_NOT_CONFIGURED
     };
+    let mut changed: Vec<String> = match fs::read_to_string(ours) {
+        Ok(list) => list.lines().map(str::to_owned).collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    if !blocks && changed.is_empty() {
+        return Ok(());
+    }
     let to_io = |error: WinError| io::Error::from_raw_os_error(error.code().0);
     let missing_class = |code: HRESULT| code == HRESULT(WBEM_E_INVALID_CLASS.0);
 
@@ -482,6 +496,19 @@ pub(super) fn set_hyperv_outbound_block(blocks: bool) -> io::Result<()> {
                 {
                     continue;
                 }
+                let mut id = VARIANT::default();
+                setting
+                    .Get(w!("InstanceID"), 0, &mut id, None, None)
+                    .map_err(to_io)?;
+                let id = BSTR::try_from(&id).map_err(to_io)?.to_string();
+                let is_ours = changed.contains(&id);
+                if blocks && !is_ours {
+                    // The list comes first, so that a crash cannot leave a block that nobody lifts.
+                    changed.push(id);
+                    write_private_file(ours, changed.join("\n").as_bytes())?;
+                } else if !blocks && !is_ours {
+                    continue;
+                }
                 let value = VARIANT::from(target);
                 setting
                     .Put(w!("DefaultOutboundAction"), 0, &value, 0)
@@ -496,6 +523,9 @@ pub(super) fn set_hyperv_outbound_block(blocks: bool) -> io::Result<()> {
                     .map_err(to_io)?;
             }
         }
-        Ok(())
     }
+    if !blocks {
+        fs::remove_file(ours)?;
+    }
+    Ok(())
 }

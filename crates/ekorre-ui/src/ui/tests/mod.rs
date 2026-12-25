@@ -4,6 +4,7 @@ mod countries;
 mod home;
 mod proxies;
 mod settings;
+mod setup;
 mod tray;
 
 use ekorre_core::{

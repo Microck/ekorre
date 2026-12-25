@@ -40,18 +40,24 @@ fn the_buttons_of_the_main_view_stay_inside_the_smallest_window() {
 #[test]
 fn what_is_not_safe_is_in_view_without_opening_or_scrolling_anything() {
     for (name, sentence) in [
-        ("system-proxy", "There is no kill switch."),
-        ("disconnected", "Traffic leaves this device directly."),
-        ("blocked", "No internet traffic leaves this device."),
+        ("system-proxy", "nothing is blocked if it fails."),
+        (
+            "disconnected",
+            "Apps go online directly. Websites see your real address.",
+        ),
+        (
+            "blocked",
+            "The internet is blocked on this device until Ekorre reconnects or you disconnect.",
+        ),
         ("system-proxy-failed", "Other apps go online directly."),
-        ("error", "Traffic may leave this device directly."),
+        ("error", "Websites may see your real address."),
         ("offline", "so protection status is unknown."),
         ("closed", "closed the connection unexpectedly"),
         (
             "system-proxy-connecting",
             "Apps may connect directly until the system proxy is ready.",
         ),
-        ("signing-in", "leave this device directly for"),
+        ("signing-in", "open without your proxy for"),
     ] {
         let window = open(name, NORMAL);
         assert!(!window.state.details_open, "{name}");
@@ -180,7 +186,7 @@ fn the_main_view_shows_what_the_daemon_reports() {
     for expected in [
         "Connected",
         "Sweden",
-        "All internet traffic goes through your proxy.",
+        "Every app on this device goes online through your proxy.",
         "203.0.113.7:8080",
         "198.51.100.24, Sweden",
         "UDP not carried",
@@ -197,8 +203,8 @@ fn the_main_view_shows_what_the_daemon_reports() {
     assert!(text.contains("Estimated monthly cost: 12.60."), "{text}");
 
     let text = words(&open("system-proxy", NORMAL));
-    assert!(text.contains("Apps may bypass this. There is no kill switch."));
-    assert!(!text.contains("All internet traffic goes"));
+    assert!(text.contains("Only some apps use your proxy. Others go online directly, and nothing is blocked if it fails."));
+    assert!(!text.contains("Every app on this device goes"));
 
     let text = words(&open("connected-disputed", NORMAL));
     assert!(text.contains("198.51.100.24, looks like Belgium"));
@@ -278,6 +284,25 @@ fn each_state_offers_its_own_buttons() {
         assert_eq!(labels(name), expected, "{name}");
     }
     assert!(element(&open("disconnecting", NORMAL), "main-action").disabled);
+}
+
+/// "Add proxies" would send the user to do again what is done already.
+#[test]
+fn proxies_without_a_country_ask_for_one() {
+    let mut window = open("empty", NORMAL);
+    assert!(words(&window).contains("Add a proxy to pick a country."));
+    let mut inventory = open("proxies", NORMAL).state.inventory().unwrap().clone();
+    inventory.countries.clear();
+    inventory.sources.retain(|source| source.id == id(4));
+    apply(&mut window, Update::Inventory(Ok(inventory)));
+    let text = words(&window);
+    assert!(text.contains("Your proxies have no country yet. Set one to connect."));
+    assert_eq!(
+        element(&window, "main-action").label.as_deref(),
+        Some("Set country")
+    );
+    window.click("main-action");
+    assert_eq!(window.state.page(), Some(Page::Proxies));
 }
 
 #[test]
@@ -411,10 +436,37 @@ fn opening_the_network_needs_an_answer_first() {
     assert!(window.state.is_busy(&Task::SignIn));
 }
 
-/// The question is about the block on screen. It must not stay for the next state.
+/// The question is about the block on screen. It must not stay for the next state, but it must
+/// outlive the retries of the daemon, which come every few seconds.
 #[test]
-fn a_new_state_withdraws_the_question() {
+fn only_the_end_of_the_block_withdraws_the_question() {
     let mut window = open("sign-in-question", NORMAL);
+    for retry in [
+        connecting(Mode::Tunnel, ConnectStage::Blocking),
+        blocked(Mode::Tunnel, timeout(), None),
+    ] {
+        status(&mut window, retry);
+        assert_eq!(window.state.confirm, Some(Confirm::SignIn));
+    }
     status(&mut window, idle(false));
     assert_eq!(window.state.confirm, None);
+}
+
+#[test]
+fn the_buttons_of_a_macos_window_cover_nothing() {
+    const CONTROLS: f32 = 78.0;
+    let mut insets = rune::ChromeInsets::default();
+    insets.leading = CONTROLS;
+    for (name, first) in [("connected", "logo"), ("settings", "back")] {
+        let mut window = open(name, NARROW);
+        window.set_chrome_insets(insets);
+        window.frame(0.0);
+        let [x, ..] = element(&window, first).rect;
+        assert!(x >= CONTROLS, "{first} starts at {x}");
+    }
+    let mut window = open("connected", NARROW);
+    window.set_chrome_insets(insets);
+    window.frame(0.0);
+    let [x, _, width, _] = element(&window, "open-settings").rect;
+    assert!(x + width <= NARROW.0, "the gear ends at {}", x + width);
 }

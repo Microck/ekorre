@@ -3,10 +3,24 @@
 All notable changes to Ekorre are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.1] - 2026-12-25
+
+### Added
+
+- **macOS setup in the app:** Ekorre now sets up its own background service. Drag it to Applications, open it, and click **Set up Ekorre**. macOS asks for an administrator's password once. The app also updates, repairs, and removes the service, and lets other accounts on the same Mac use it.
+- **Connect from a proxy:** A proxy's page now has a **Connect** button, and adding an account or a list with a country takes you back to the main view.
+
+### Changed
+
+- **Plainer wording:** The window says what each state means for your apps. System proxy mode reads **Partly connected**, because some apps go around it.
+- **Browser extension:** It says that only this browser uses the proxy, and asks for the country before the protocol.
 
 ### Fixed
 
+- **Wi-Fi sign-in:** The question no longer closes by itself when Ekorre tries again.
+- **Accounts:** The country error goes away once you choose a country, and saving a data cap now says so.
+- **macOS window:** The close, minimize, and zoom buttons no longer cover the squirrel and the Back button.
+- **Windows:** Ekorre no longer lifts a block that you set yourself on WSL in the Hyper-V firewall.
 - **macOS `.tar.gz`:** The programs in it are now signed and notarized, like the ones in the `.dmg`.
 
 ## [0.1.0] - 2026-12-25

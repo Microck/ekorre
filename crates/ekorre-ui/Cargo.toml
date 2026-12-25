@@ -16,3 +16,7 @@ ekorre-core.workspace = true
 # The dialogs that pick a configuration file. The feature adds no crate.
 rune = { workspace = true, features = ["native-file-dialog"] }
 serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The password prompt of the setup.
+security-framework.workspace = true

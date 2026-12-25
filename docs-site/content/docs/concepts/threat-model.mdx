@@ -24,14 +24,15 @@ In `tunnel` mode, Ekorre enforces fail-closed routing at the operating system le
 | `system-proxy` mode | Installs no firewall. Any app that ignores OS proxy settings connects directly on your real IP address. |
 | Local network access (`allow_lan`) | Permitted by default for RFC 1918, link-local, and multicast ranges so printers and shared folders work. Disable with `ekorre settings --lan off`. |
 | macOS boot window | macOS cannot load a `pf` anchor before `ekorred` starts after boot. Traffic is unprotected until the launchd daemon starts. |
-| WSL2 and Hyper-V guests | Bypass standard Windows WFP filters. Blocked only on Windows 11 22H2 or later through the Hyper-V firewall default outbound action. |
+| WSL2 | Bypasses the standard Windows filters. Blocked while Ekorre is connected or blocking, only on Windows 11 22H2 or later, through the Hyper-V firewall. WSL gets no internet access through the proxy. If you install WSL for the first time while connected, reconnect so that Ekorre blocks it too. |
+| Other Hyper-V machines | Not blocked and not proxied. Windows does not register them with the Hyper-V firewall that Ekorre uses. |
 | Windows Sandbox | Bypasses Ekorre's block completely. |
 | Local root or Administrator attacker | Any process with root, `CAP_NET_ADMIN`, or Windows Administrator privileges can alter firewall rules, routes, or state files. |
 | Non-TCP, non-UDP traffic | ICMP (`ping`) and other protocols cannot cross HTTP or SOCKS proxies and do not work while connected. |
 | Captive Wi-Fi sign-in (`ekorre wifi-signin`) | Temporarily allows direct DNS (port `53`) and TCP ports `80`, `443`, `8080`, and `8443` for 1 to 10 minutes. The local network sees those sites and lookups during the window. |
 | Provider port and site blocks | Many residential plans open only ports `80` and `443` (Decodo and Oxylabs do by default) and block categories such as banking, government sites, streaming, and app stores. Ekorre cannot bypass upstream blocks. |
 | Standalone browser extension | Private and incognito windows remain uncovered until explicitly enabled in browser settings. Firefox cannot detect when a second extension also registers `proxy.onRequest`. |
-| Remaining verification gaps | Core tunnel, firewall, boot-block, service lifecycle, native UI/tray, macOS wake-from-sleep, and paired browser extension (Linux Chromium/Firefox and Windows Microsoft Edge) are verified live, and `decodo-residential` is live-verified. Hardware S3 sleep/wake on Windows, live nested Hyper-V/WSL2 guest packets (both disabled in the VM hypervisor), and live paid accounts for Oxylabs, Bright Data, IPRoyal, and Webshare remain untested. |
+| Remaining verification gaps | Core tunnel, firewall, boot-block, service lifecycle, native UI/tray, macOS wake-from-sleep, Windows wake-from-hibernation, and paired browser extension (Linux Chromium/Firefox and Windows Microsoft Edge) are verified live, and `decodo-residential` is live-verified. Sleep on a physical Windows machine and live paid accounts for Oxylabs, Bright Data, IPRoyal, and Webshare remain untested. |
 
 ## What your proxy provider sees
 

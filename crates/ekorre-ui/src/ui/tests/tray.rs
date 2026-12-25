@@ -67,7 +67,7 @@ fn the_tray_follows_the_state_and_says_what_quitting_leaves() {
     // The amber notice must reach people who only look at the tray.
     assert_eq!(
         tray::view(&open("system-proxy", NORMAL).state).tooltip,
-        "Ekorre: System proxy, Sweden"
+        "Ekorre: Partly connected, Sweden"
     );
 }
 

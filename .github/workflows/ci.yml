@@ -27,7 +27,7 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Shell script syntax check
-        run: bash -n scripts/*.sh packaging/linux/package.sh packaging/macos/bundle.sh
+        run: bash -n scripts/*.sh packaging/linux/package.sh packaging/macos/bundle.sh packaging/macos/service.sh
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Unit and integration tests

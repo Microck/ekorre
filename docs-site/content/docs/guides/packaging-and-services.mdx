@@ -12,8 +12,8 @@ Download packaged builds from [GitHub Releases](https://github.com/Microck/ekorr
 | Operating system | Service files | Verification status |
 | --- | --- | --- |
 | Linux | `packaging/linux/ekorred.service`, `packaging/linux/ekorre-boot-block.service`, `packaging/linux/package.sh` | Verified in rootless network namespaces (`scripts/test-netns.sh`), a real-kernel container against a live proxy, and Debian 12 PID 1 `systemd` containers (`.deb` install, unit verify, boot-block across reboot, `nft` flush recovery, `SIGKILL` restart, and `reset-network`). |
-| macOS | `packaging/macos/com.ekorre.daemon.plist`, `packaging/macos/bundle.sh` | Verified live on a macOS 27.2.1 ARM64 VM (`Ekorre.app` + `.dmg`, `launchctl bootstrap`, `KeepAlive` respawn, `event=Woke` on pause/resume, live GUI/menu bar tray, `pf`, `utun`, routes, `SCDynamicStore` DNS, `networksetup`, System Keychain, `ekorre-nmh`, `bootout`, and `reset-network`). |
-| Windows | `packaging/windows/install-service.ps1`, `packaging/windows/installer.nsi` | Verified live on a Windows 11 Pro 26H2 ARM64 VM (`install-service.ps1`, `Ekorre` service, ACL hardening, DPAPI, WFP runtime and boot-block filters across a real power-cycle reboot, in-process COM/WMI Hyper-V policy guard, Wintun, WinINET, live GUI/tray, Microsoft Edge paired extension, and `-Uninstall`). Live nested Hyper-V/WSL2 guest packets and hardware S3 sleep/wake remain unavailable inside the VM hypervisor. |
+| macOS | `packaging/macos/com.ekorre.daemon.plist`, `packaging/macos/service.sh`, `packaging/macos/bundle.sh` | Verified live on a macOS 27.2.1 ARM64 VM (`Ekorre.app` + `.dmg`, setup, update, repair, and removal from the app, `launchctl bootstrap`, `KeepAlive` respawn, `event=Woke` on pause/resume, live GUI/menu bar tray, `pf`, `utun`, routes, `SCDynamicStore` DNS, `networksetup`, System Keychain, `ekorre-nmh`, `bootout`, and `reset-network`). |
+| Windows | `packaging/windows/install-service.ps1`, `packaging/windows/installer.nsi` | Verified live on a Windows 11 Pro 26H2 ARM64 VM (`install-service.ps1`, `Ekorre` service, ACL hardening, DPAPI, WFP runtime and boot-block filters across a real power-cycle reboot, in-process COM/WMI Hyper-V policy guard, Wintun, WinINET, live GUI/tray, Microsoft Edge paired extension, and `-Uninstall`). Recovery from hibernation also ran live there, with no direct connection. WSL2 traffic was seen blocked by the same setting on a physical Windows 11 laptop. Sleep on a physical Windows machine remains untested. |
 
 <Callout type="warn" title="Do not enable ekorred over SSH without console access">
 `ekorred` modifies firewall rules, routes, and DNS settings. Starting or connecting through the service over SSH or RDP can disconnect your remote session and lock you out.
@@ -72,21 +72,44 @@ Do not skip `ekorred reset-network`. Stopping `ekorred` while connected intentio
   </Tab>
   <Tab>
 
-### File locations and ownership
+### Set up from the app
 
-- Copy `ekorred` and `dbip-country-lite.mmdb` into `/Library/Application Support/Ekorre/bin/`.
-- Copy `packaging/macos/com.ekorre.daemon.plist` to `/Library/LaunchDaemons/com.ekorre.daemon.plist`.
-- Set ownership on both the binary and the plist to `root:wheel`, or `launchd` refuses to load the daemon:
+1. Open the `.dmg` and drag **Ekorre** to **Applications**.
+2. Open Ekorre from **Applications** and click **Set up Ekorre**.
+3. Enter an administrator's password in the macOS prompt.
+
+The app installs `ekorred`, starts it, and authorizes the account that clicked the button, even when another administrator types the password. Ekorre does not set itself up from the disk image, because the image goes away.
+
+Later, the same window offers the button that fits:
+
+| Button | When it shows |
+| --- | --- |
+| **Update** | The app is newer than the running service. If you are connected, traffic stays blocked while the service restarts, and the connection comes back by itself. |
+| **Repair Ekorre** | The service has stopped or does not fit the app. **Settings** -> **Background service** has the same button. |
+| **Allow this account** | Another account on this Mac set Ekorre up. |
+
+If a new service does not start, the setup puts the previous one back and says so. You can click the button again after any failure.
+
+### What the setup installs
+
+| Path | Content |
+| --- | --- |
+| `/Library/Application Support/Ekorre/bin/` | `ekorred` and `dbip-country-lite.mmdb` |
+| `/Library/Application Support/Ekorre/` | Configuration and `access.json`, readable only by `root` |
+| `/Library/LaunchDaemons/com.ekorre.daemon.plist` | Runs `ekorred` with `RunAtLoad`, `KeepAlive`, and a file descriptor limit of `65536` |
+| `/Library/Logs/Ekorre.log` | Error log |
+
+`packaging/macos/service.sh` does the work as `root`. It is compiled into the app, so no script file can change before it runs. The script copies the app into a folder that only `root` can write to, and accepts the copy only when its code signature is the one of the running app. It runs nothing from the app before that check, and refuses system folders that other users can change.
+
+### Set up from a terminal
+
+For the `.tar.gz` or a build from source, install the files yourself. `launchd` refuses to load the daemon unless `root:wheel` owns the binary and the plist:
 
 ```sh
-sudo chown root:wheel "/Library/Application Support/Ekorre/bin/ekorred" /Library/LaunchDaemons/com.ekorre.daemon.plist
-```
-
-`com.ekorre.daemon.plist` runs `ekorred` with `RunAtLoad`, `KeepAlive`, a file descriptor limit (`NumberOfFiles`) of `65536`, and error logs written to `/Library/Logs/Ekorre.log`.
-
-### Load the daemon and authorize a user
-
-```sh
+sudo mkdir -p "/Library/Application Support/Ekorre/bin"
+sudo install -o root -g wheel -m 755 ekorred "/Library/Application Support/Ekorre/bin/"
+sudo install -o root -g wheel -m 644 dbip-country-lite.mmdb "/Library/Application Support/Ekorre/bin/"
+sudo install -o root -g wheel -m 644 com.ekorre.daemon.plist /Library/LaunchDaemons/
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.ekorre.daemon.plist
 sudo "/Library/Application Support/Ekorre/bin/ekorred" authorize alice
 ```
@@ -97,17 +120,26 @@ alice may control Ekorre.
 
 Authorized users take effect immediately on macOS.
 
+<Callout type="warn" title="Unsigned builds lose saved passwords on update">
+The System Keychain ties each proxy password to the signature of `ekorred`. Release builds share one Developer ID, so updates keep access. A build without it has a new signature each time, so add the proxies again after you update one.
+</Callout>
+
 <Callout type="info" title="No pre-daemon boot block on macOS">
 macOS does not load a persistent `pf` anchor before `ekorred` starts after boot. Traffic is unprotected between boot and daemon startup.
 </Callout>
 
 ### Uninstall on macOS
 
-Unload the daemon and run `reset-network` to clear `pf` rules, routes, DNS overrides, and `networksetup` proxy settings:
+Open **Settings** -> **Background service** and click **Remove service** before you move Ekorre to the Trash. This stops the service, clears its `pf` rules, routes, DNS overrides, and `networksetup` proxy settings, and deletes its files.
+
+Your proxies and their passwords stay on the Mac for the next setup. To delete them too, remove them under **Proxies** first.
+
+Without the app, run the same steps in a terminal:
 
 ```sh
 sudo launchctl bootout system/com.ekorre.daemon
 sudo "/Library/Application Support/Ekorre/bin/ekorred" reset-network
+sudo rm -r "/Library/Application Support/Ekorre/bin" /Library/LaunchDaemons/com.ekorre.daemon.plist
 ```
 
 ```text title="Output"

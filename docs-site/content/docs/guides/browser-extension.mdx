@@ -5,6 +5,11 @@ description: Build and load the extension, pair it with the desktop service, and
 
 Route your browser through a different country from the rest of your computer using the paired desktop service, or run the extension standalone with browser-local proxies.
 
+<div className="not-prose my-6 flex flex-wrap justify-center gap-4">
+  <img src="/screenshots/extension-connected.png" alt="The extension popup, connected to Germany for this browser only" width="260" height="413" loading="lazy" />
+  <img src="/screenshots/extension-countries.png" alt="The country list of the extension, with the countries of the desktop app" width="260" height="413" loading="lazy" />
+</div>
+
 ## Prerequisites
 
 - Chromium 140 or later (Chrome, Brave, or Edge) or Firefox 140 or later (Manifest V3 only).
@@ -108,6 +113,10 @@ Open the Ekorre toolbar popup and click **Switch country**. Countries configured
 ## Use standalone mode without the desktop app
 
 To use the extension without `ekorred`, click the gear icon (**Proxies and settings**) in the popup.
+
+<div className="not-prose my-6 flex flex-wrap justify-center gap-4">
+  <img src="/screenshots/extension-options.png" alt="The Proxies and settings page with two proxies ready to import for Sweden" width="480" height="566" loading="lazy" />
+</div>
 
 - **Import proxies:** Paste static proxies under **Import proxies**, pick a **Default protocol** and optional **Country**, inspect the preview, and click **Add proxies**.
 - **Add account:** Select a preset or **Another provider** under **Add account**, enter credentials and comma-separated country codes, choose **Protocol** and **Use sticky IP while connected**, and click **Add account**.

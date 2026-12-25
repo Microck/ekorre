@@ -64,7 +64,7 @@ Each `status` entry has what a state needs:
 | `connecting` | Connecting | `#f6ece6` | `#f6ece6` | `#6a4a38` |
 | `disconnected` | Disconnected | `#f8907c` | `#f8554c` | `#6a4a38` |
 | `blocked` | Blocked connection | `#fc675c` | `#f8554c` | `#75332c` |
-| `proxy-bypass` | System proxy | `#f8c970` | `#efb229` | `#6d5327` |
+| `proxy-bypass` | Partly connected | `#f8c970` | `#efb229` | `#6d5327` |
 
 Amber means "works, with a gap". Connecting is therefore cream, as in Mullvad, and not amber.
 
@@ -380,19 +380,19 @@ The state still comes from `Protection` first, as `Banner::online` does. The lab
 
 | State | Label | Below the country | Actions, top to bottom |
 |---|---|---|---|
-| Connected | CONNECTED | Exit address in `mono` | Switch country with Reconnect, Disconnect |
-| System proxy | SYSTEM PROXY | Exit address, then "Apps may bypass this. There is no kill switch." in `warning.text` | Switch country with Reconnect, Disconnect |
-| Connecting (tunnel) | CONNECTING | The stage, then "Traffic stays blocked until the connection is ready." | Switch country, Cancel |
+| Connected | CONNECTED | Exit address in `mono`, then "Every app on this device goes online through your proxy." | Switch country with Reconnect, Disconnect |
+| System proxy | PARTLY CONNECTED | Exit address, then "Only some apps use your proxy. Others go online directly, and nothing is blocked if it fails." in `warning.text` | Switch country with Reconnect, Disconnect |
+| Connecting (tunnel) | CONNECTING | The stage, then "The internet is blocked until the connection is ready." | Switch country, Cancel |
 | Connecting (system proxy) | CONNECTING | The stage, then "Apps may connect directly until the system proxy is ready." | Switch country, Cancel |
-| Disconnected | DISCONNECTED | "Traffic leaves this device directly." | Switch country, Connect |
-| Disconnected and blocking | DISCONNECTED in `text.primary` | "No internet traffic leaves this device until you connect." | Switch country, Connect |
-| Blocked | BLOCKED CONNECTION | "No internet traffic leaves this device.", the reason, the next try | Switch country, then Try again beside Disconnect |
+| Disconnected | DISCONNECTED | "Apps go online directly. Websites see your real address." | Switch country, Connect |
+| Disconnected and blocking | DISCONNECTED in `text.primary` | "The internet is blocked on this device until you connect." | Switch country, Connect |
+| Blocked | BLOCKED CONNECTION | "The internet is blocked on this device until Ekorre reconnects or you disconnect.", the reason, the next try | Switch country, then Try again beside Disconnect |
 | Data cap reached | BLOCKED CONNECTION | The same | Switch country, then Change data cap beside Disconnect |
 | Signing in to Wi-Fi | SIGN IN TO WI-FI in `warning.text` | The time left, from `banner.rs` | Reconnect now, Disconnect |
 | System proxy failed | THE PROXY FAILED | The sentences from `banner.rs` | Switch country, then Try again beside Disconnect |
 | Error | NOT PROTECTED in `danger.text-strong` | The sentences from `banner.rs` | Try again beside Disconnect, or Disconnect alone |
-| Disconnecting | DISCONNECTING | "Traffic may leave this device directly." | Disconnect, disabled |
-| No proxies | DISCONNECTED | "Traffic leaves this device directly. Add a proxy to choose where it comes out." | Add proxies |
+| Disconnecting | DISCONNECTING | "Websites may see your real address." | Disconnect, disabled |
+| No proxies | DISCONNECTED | "Apps go online directly. Websites see your real address. Add a proxy to pick a country." | Add proxies |
 | No service | STATUS UNKNOWN in `text.secondary` | The sentences from `banner.rs` | Try again |
 
 Rules:

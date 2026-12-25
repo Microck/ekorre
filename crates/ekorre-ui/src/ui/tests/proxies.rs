@@ -51,9 +51,17 @@ fn an_account_is_sent_only_when_it_is_complete() {
     assert_eq!(window.state.page(), Some(Page::Pick(Pick::Account)));
     window.click("search");
     type_text(&mut window, "swed");
+    assert!(element(&window, "picked").disabled);
     window.click("pick-SE");
-    key(&mut window, Key::Escape);
+    assert!(words(&window).contains("Chosen: Sweden"));
+    window.click("picked");
     assert_eq!(window.state.page(), Some(Page::Account));
+    let [_, top, _, height] = element(&window, "open-pick").rect;
+    assert!(
+        top + height <= NORMAL.1,
+        "the choice is out of view at {top}"
+    );
+    assert!(!words(&window).contains("Choose at least one country."));
     window.click("add-account");
     assert!(window.state.is_busy(&Task::AddAccount));
 
@@ -62,7 +70,39 @@ fn an_account_is_sent_only_when_it_is_complete() {
         Update::Reply(Task::AddAccount, Ok(Reply::Done)),
     );
     assert!(window.state.account.password.is_empty());
-    assert_eq!(window.state.page(), Some(Page::Proxies));
+    // The main view, where "Connect" is.
+    assert_eq!(window.state.page(), None);
+}
+
+#[test]
+fn after_adding_the_next_step_is_on_screen() {
+    let add = |chosen: Option<&str>| {
+        let mut window = open("paste-empty", NORMAL);
+        window.update(|state, _| {
+            state.import.text = TextEdit::new("203.0.113.7:8080:alice:s3cret");
+            state.import.country = chosen.map(country);
+            state.import.refresh();
+        });
+        window.click("add-pasted");
+        let rows = parse_list(&window.state.import.text.text, window.state.import.scheme)
+            .iter()
+            .map(ImportRow::from)
+            .collect();
+        apply(
+            &mut window,
+            Update::Reply(Task::Import, Ok(Reply::Imported(rows))),
+        );
+        (window.state.page(), words(&window))
+    };
+    let (page, text) = add(Some("SE"));
+    assert_eq!(page, None);
+    assert!(text.contains("Added 1 proxy."), "{text}");
+    let (page, text) = add(None);
+    assert_eq!(page, Some(Page::Proxies));
+    assert!(
+        text.contains("Added 1 proxy. Set a country to connect."),
+        "{text}"
+    );
 }
 
 #[test]
@@ -75,6 +115,17 @@ fn only_a_single_proxy_can_have_its_country_set() {
 
     let account = open("proxy-account", NORMAL);
     assert!(account.find("open-pick").is_none());
+}
+
+#[test]
+fn a_proxy_with_a_country_can_be_connected_from_its_page() {
+    let mut window = open("proxy", NORMAL);
+    assert!(words(&window).contains("Connect to Sweden"));
+    window.click("connect");
+    assert!(window.state.is_busy(&Task::Connect));
+    assert_eq!(window.state.page(), None);
+    // This one has no country yet.
+    assert!(open("proxy-failed", NORMAL).find("connect").is_none());
 }
 
 #[test]

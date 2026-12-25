@@ -722,7 +722,7 @@
       "shape": "disc with a light bar"
     },
     "proxy-bypass": {
-      "label": "System proxy",
+      "label": "Partly connected",
       "bg": {
         "hex": "#36290f",
         "oklch": "oklch(0.29 0.045 82)",

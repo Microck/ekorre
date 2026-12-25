@@ -36,6 +36,19 @@ fn a_switch_moves_only_when_the_daemon_has_saved_it() {
     assert_eq!(window.state.settings.cap.text, "7.5");
 }
 
+/// Nothing else on this page changes when the cap is saved.
+#[test]
+fn saving_the_cap_says_so() {
+    let mut window = open("data", NORMAL);
+    window.click("save-cap");
+    assert!(window.state.is_busy(&Task::SaveSettings));
+    apply(
+        &mut window,
+        Update::Reply(Task::SaveSettings, Ok(Reply::Done)),
+    );
+    assert!(words(&window).contains("Saved."));
+}
+
 #[test]
 fn failover_can_be_turned_off() {
     let mut window = open("settings", NORMAL);
@@ -93,7 +106,7 @@ fn connecting_at_the_start_needs_a_proxy() {
 /// The text must not promise a block that the mode cannot give.
 #[test]
 fn connecting_at_the_start_promises_a_block_only_with_a_firewall() {
-    const BLOCKS: &str = "No internet traffic leaves this device until that connection is ready.";
+    const BLOCKS: &str = "The internet is blocked until that connection is ready.";
     let mut window = open("settings-auto-connect", NORMAL);
     let is_promised = |window: &Window| words(window).contains(BLOCKS);
     assert_eq!(is_promised(&window), !cfg!(target_os = "macos"));

@@ -66,16 +66,19 @@ export function headline(view: View): Headline {
         disconnect: "Cancel",
       };
     case "connected":
-    case "desktop":
+    case "desktop": {
+      // The desktop tunnel has no such gaps, because it carries every window.
+      const missing = situation.kind === "desktop" ? [] : gaps(view);
+      const scope = situation.kind === "desktop" ? [] : ["Only this browser uses the proxy."];
       return {
         ...base,
         ...addressOf(view),
         status: "connected",
         title: "Connected",
-        // The desktop tunnel has no such gaps, because it carries every window.
-        sentences: situation.kind === "desktop" ? [] : gaps(view),
-        tone: "warning",
+        sentences: [...scope, ...missing],
+        tone: missing.length > 0 ? "warning" : "quiet",
       };
+    }
     case "blocked":
       return {
         ...base,
@@ -130,7 +133,7 @@ function gaps(view: View): Array<string> {
     ...(view.webRtcProblem === null ? [] : [view.webRtcProblem]),
     ...(view.coversPrivateWindows
       ? []
-      : ["Private windows are excluded. Enable Ekorre for private windows in your browser's extension settings."]),
+      : ["Private windows go online directly. Allow Ekorre there in your browser's extension settings."]),
   ];
 }
 

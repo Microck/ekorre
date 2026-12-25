@@ -42,10 +42,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .instant_changes()
         // Colours do not follow `instant_changes`, and a hover would fade out.
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
+    // The buttons of a macOS window lie over the header.
+    let controls = cx.chrome_insets().leading;
     match s.page() {
-        None => home::view(s, root),
+        None => home::view(s, root, controls),
         Some(page) => root
-            .child(header(&title(s, page)))
+            .child(header(&title(s, page), controls))
             .children(notice(s))
             .child(match page {
                 Page::Countries => countries::list(s),
@@ -59,6 +61,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 Page::ExitCheck => settings::exit_check(s),
                 Page::Browser => settings::browser(s),
                 Page::Configuration => settings::configuration(s),
+                Page::Service => settings::service(s),
                 Page::About => settings::about(s),
             })
             .on_escape(|s: &mut State, tx| s.back(tx)),
@@ -79,26 +82,34 @@ fn title(s: &State, page: Page) -> String {
         Page::ExitCheck => "Exit check",
         Page::Browser => "Browser extension",
         Page::Configuration => "Configuration file",
+        Page::Service => "Background service",
         Page::About => "About",
     }
     .to_owned()
 }
 
-/// The brown bar at the top of every page.
-fn bar() -> El {
+/// The brown bar at the top of every page. It moves the window where there is no title bar, and its
+/// content starts to the right of the window's own buttons.
+fn bar(padding: f32, controls: f32) -> El {
     let t = theme();
-    row()
+    let bar = row()
         .key("header")
         .w_full()
         .h(t.size.header)
         .fill(t.header)
-        .px(t.space.s2)
-        .items_center()
+        .pl(padding.max(controls))
+        .pr(t.space.s2)
+        .items_center();
+    if controls > 0.0 {
+        bar.window_drag()
+    } else {
+        bar
+    }
 }
 
-fn header(title: &str) -> El {
+fn header(title: &str, controls: f32) -> El {
     let t = theme();
-    bar()
+    bar(t.space.s2, controls)
         .gap(t.space.s1)
         .child(
             icon_button("back", "Back", &CHEVRON_LEFT)
@@ -123,6 +134,8 @@ fn icon_button(key: &'static str, label: &'static str, image: &'static Icon) -> 
     el().key(key)
         .role("button")
         .label(label)
+        // The picture alone does not say where the button leads.
+        .help(label)
         .size(t.size.control, t.size.control)
         .center()
         .radius(t.radius.control)

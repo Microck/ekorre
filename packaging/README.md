@@ -5,7 +5,7 @@
 | OS | Files | Install path | Status |
 |---|---|---|---|
 | Linux | `linux/ekorred.service`, `linux/ekorre-boot-block.service`, `linux/package.sh` | `/usr/lib/systemd/system/` | Verified in rootless network namespaces (`scripts/test-netns.sh`) and Debian 12 PID 1 `systemd` containers (`.deb` install, unit verify, boot-block across reboot, `nft` flush recovery, `SIGKILL` restart, and `reset-network`) |
-| macOS | `macos/com.ekorre.daemon.plist`, `macos/bundle.sh` | `/Library/LaunchDaemons/` | Verified live on a macOS 27.2.1 ARM64 VM (`Ekorre.app` + `.dmg`, `launchctl bootstrap`, `KeepAlive` respawn, `event=Woke` on pause/resume, live GUI/menu bar tray, `ekorre-nmh` relay, `pf`/`utun`/`SCDynamicStore`/Keychain, `bootout`, and `reset-network`) |
+| macOS | `macos/com.ekorre.daemon.plist`, `macos/service.sh`, `macos/bundle.sh` | `/Library/LaunchDaemons/` | Verified live on a macOS 27.2.1 ARM64 VM (`Ekorre.app` + `.dmg`, setup, update, repair and removal from the app, `launchctl bootstrap`, `KeepAlive` respawn, `event=Woke` on pause/resume, live GUI/menu bar tray, `ekorre-nmh` relay, `pf`/`utun`/`SCDynamicStore`/Keychain, `bootout`, and `reset-network`) |
 | Windows | `windows/install-service.ps1`, `windows/installer.nsi` | Beside `ekorred.exe` | Verified live on a Windows 11 Pro 26H2 ARM64 VM (`install-service.ps1`, ACL hardening, `Ekorre` service, WFP boot-block across a real power-cycle reboot, COM/WMI Hyper-V policy guard, Wintun, WinINET, DPAPI, live GUI/tray, Microsoft Edge paired extension, and `-Uninstall`) |
 
 ## Linux
@@ -32,14 +32,20 @@ When `nftables.service` reloads, it flushes all tables, including Ekorre's. `eko
 
 ## macOS
 
-Install `ekorred` and the GeoIP database in `/Library/Application Support/Ekorre/bin`. Both the plist and the binary must be owned by `root:wheel`, or `launchd` will refuse to load them.
+Ekorre.app sets up its own service: the user clicks **Set up Ekorre** and enters an administrator's password. `macos/service.sh` does the work as root, and also updates, repairs and removes the service. The app carries that script inside `ekorre-ui`, so it is not a separate file in the bundle. `crates/ekorre-ui/src/setup.rs` runs it.
+
+The script takes only the app that is on screen. It copies the app to a folder that only root can write to, then compares the code signature with that of the running program. Release builds and ad-hoc builds follow the same rule, so a change to `bundle.sh` must keep `Ekorre.app` sealed (`codesign --verify --deep --strict`) and free of symbolic links.
+
+For the `.tar.gz`, install `ekorred` and the GeoIP database in `/Library/Application Support/Ekorre/bin`. Both the plist and the binary must be owned by `root:wheel`, or `launchd` will refuse to load them.
 
 ```sh
 launchctl bootstrap system /Library/LaunchDaemons/com.ekorre.daemon.plist
 "/Library/Application Support/Ekorre/bin/ekorred" authorize alice
 ```
 
-Before uninstalling, run `launchctl bootout system/com.ekorre.daemon`, then `ekorred reset-network`. macOS offers no traffic protection before `ekorred` starts after boot.
+Before uninstalling, use **Settings**, **Background service**, **Remove service**. Without the app, run `launchctl bootout system/com.ekorre.daemon`, then `ekorred reset-network`.
+
+macOS offers no traffic protection before `ekorred` starts after boot.
 
 ## Windows
 

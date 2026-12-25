@@ -26,6 +26,7 @@ use crate::{
     import::{ImportForm, proxies},
     map::Maps,
     service::{BrowserCommand, Inventory, Reply, Service, Snapshot, Task, Update, spawn},
+    setup::{Change, Outcome, Setup},
     status::{format_thousandths, parse_thousandths},
     theme::Logo,
     tray::TrayLink,
@@ -63,6 +64,7 @@ pub enum Page {
     ExitCheck,
     Browser,
     Configuration,
+    Service,
     About,
 }
 
@@ -92,6 +94,7 @@ pub enum Confirm {
     SignIn,
     Remove(SourceId),
     ReplaceConfig(Box<ConfigExport>),
+    RemoveService,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,6 +137,7 @@ pub enum Field {
 pub struct State {
     pub service: Service,
     pub daemon: Daemon,
+    pub setup: Setup,
     /// The open pages above the main view, the current one last.
     pub pages: Vec<Page>,
     pub notice: Option<Notice>,
@@ -183,6 +187,7 @@ impl State {
         Self {
             service,
             daemon: Daemon::Starting,
+            setup: Setup::Elsewhere,
             pages: Vec::new(),
             notice: None,
             confirm: None,
@@ -242,9 +247,30 @@ impl State {
     pub fn banner(&self) -> Banner {
         match &self.daemon {
             Daemon::Starting => Banner::starting(),
-            Daemon::Offline(problem) => Banner::offline(problem),
+            Daemon::Offline(problem) => {
+                let banner = Banner::offline(problem, self.setup);
+                if self.is_setting_up() {
+                    banner.setting_up()
+                } else {
+                    banner
+                }
+            }
             Daemon::Online(snapshot) => Banner::online(&snapshot.status, self.target(), self.now),
         }
+    }
+
+    /// From a press on a button that needs the password until the change is made or refused.
+    pub fn is_setting_up(&self) -> bool {
+        self.busy.iter().any(|task| matches!(task, Task::Setup(_)))
+    }
+
+    /// Whether the app can replace the daemon with a newer one, as after an update of the app. A
+    /// daemon that is newer than this window stays, because an old one may not read its files.
+    pub fn has_update(&self) -> bool {
+        matches!(self.setup, Setup::Ready { .. })
+            && self.online().is_some_and(|online| {
+                version(&online.daemon_version) < version(env!("CARGO_PKG_VERSION"))
+            })
     }
 
     /// The proxies and countries, when there is a daemon and it gives them.
@@ -312,6 +338,12 @@ impl State {
                 self.stop_waiting();
                 self.details_open = false;
                 self.confirm = None;
+                // Good news from before is out of date. An error still counts, and so does what a
+                // removal said after the service had gone.
+                if self.online().is_some() {
+                    self.notice.take_if(|notice| !notice.is_error);
+                }
+                self.setup.refresh();
                 self.daemon = Daemon::Offline(problem);
             }
             Update::Event(event) => self.hear(event, tx),
@@ -345,11 +377,16 @@ impl State {
                     self.details_open = false;
                 }
                 snapshot.status = status;
-                self.stop_waiting();
                 // The question belongs to the block that was on screen.
-                if self.confirm == Some(Confirm::SignIn) {
+                // The daemon tries again every few seconds, and that must not take the question away.
+                let is_held = matches!(
+                    snapshot.status.state,
+                    TunnelState::Blocked { .. } | TunnelState::Connecting { .. }
+                );
+                if self.confirm == Some(Confirm::SignIn) && !is_held {
                     self.confirm = None;
                 }
+                self.stop_waiting();
                 self.note_country();
                 if self.pages.is_empty() {
                     tx.scroll_to_instant("scroll", 0.0, 0.0);
@@ -379,11 +416,16 @@ impl State {
                     .iter()
                     .filter(|row| matches!(row.outcome, ImportOutcome::Parsed { .. }))
                     .count();
+                let has_country = self.import.country.is_some();
                 self.import.keep_unsaved(&rows);
                 let added = proxies(saved);
-                if saved == rows.len() {
-                    self.pages = vec![Page::Proxies];
+                if saved == rows.len() && has_country {
+                    // The main view has "Connect". Adding a proxy does not connect.
+                    self.pages.clear();
                     self.tell(format!("Added {added}."), tx);
+                } else if saved == rows.len() {
+                    self.pages = vec![Page::Proxies];
+                    self.tell(format!("Added {added}. Set a country to connect."), tx);
                 } else {
                     self.tell(
                         format!("Added {added}. The lines below were not added."),
@@ -393,7 +435,7 @@ impl State {
             }
             (Task::AddAccount, _) => {
                 self.account.clear();
-                self.pages = vec![Page::Proxies];
+                self.pages.clear();
                 self.tell("Account added.".to_owned(), tx);
             }
             (Task::Remove, _) => {
@@ -406,8 +448,11 @@ impl State {
                 }
             }
             (Task::SaveSettings, _) => {
-                if self.page() == Some(Page::Pick(Pick::AutoConnect)) {
-                    self.back(tx);
+                match self.page() {
+                    Some(Page::Pick(Pick::AutoConnect)) => self.back(tx),
+                    // Only the typed settings need this. A switch shows the change itself.
+                    Some(Page::Data | Page::ExitCheck) => self.tell("Saved.".to_owned(), tx),
+                    _ => {}
                 }
             }
             (Task::Probe(id), Reply::Checked(report)) => {
@@ -429,6 +474,21 @@ impl State {
                 self.tell("Configuration replaced.".to_owned(), tx);
             }
             (Task::BrowserLink, Reply::BrowserLink(text)) => self.browser = Some(text),
+            (Task::Setup(change), Reply::Setup(Outcome::Done)) => {
+                self.setup.refresh();
+                let news = if *change == Change::Remove {
+                    self.pages.clear();
+                    self.daemon = Daemon::Offline(Problem::NotRunning);
+                    "The background service is gone. You can move Ekorre to the Trash now."
+                } else {
+                    if matches!(self.daemon, Daemon::Offline(_)) {
+                        self.daemon = Daemon::Starting;
+                    }
+                    self.service.retry();
+                    "Ekorre is set up."
+                };
+                self.tell(news.to_owned(), tx);
+            }
             // The daemon tells the rest as events.
             _ => {}
         }
@@ -519,6 +579,17 @@ impl State {
                 self.service.retry();
                 self.refresh_tray();
             }
+            Action::SetUp | Action::Repair => self.set_up(Change::Install),
+            Action::Allow => self.set_up(Change::Authorize),
+            Action::Quit => tx.quit(),
+        }
+    }
+
+    /// One change at a time, because each has a password prompt.
+    pub fn set_up(&mut self, change: Change) {
+        self.notice = None;
+        if !self.is_setting_up() {
+            self.start(Task::Setup(change), |service| service.set_up(change));
         }
     }
 
@@ -559,13 +630,18 @@ impl State {
             Some(Page::Proxy(id)) => format!("proxy-{}", id.short()),
             Some(Page::Paste) => "open-paste".to_owned(),
             Some(Page::Account) => "open-account".to_owned(),
-            Some(Page::Pick(_)) => "open-pick".to_owned(),
+            Some(Page::Pick(_)) => {
+                // It is at the end of a long form, which would open at its top.
+                tx.scroll_into_view("open-pick");
+                "open-pick".to_owned()
+            }
             // The main view opens this page too, when the cap blocks the connection.
             Some(Page::Data) if self.pages.is_empty() => "main-action".to_owned(),
             Some(Page::Data) => "open-data".to_owned(),
             Some(Page::ExitCheck) => "open-exit-check".to_owned(),
             Some(Page::Browser) => "open-browser".to_owned(),
             Some(Page::Configuration) => "open-configuration".to_owned(),
+            Some(Page::Service) => "open-service".to_owned(),
             Some(Page::About) => "open-about".to_owned(),
             None => return,
         };
@@ -595,6 +671,7 @@ impl State {
             Some(Confirm::ReplaceConfig(document)) => {
                 self.tell_daemon(Task::ImportConfig, |client| client.import_config(*document));
             }
+            Some(Confirm::RemoveService) => self.set_up(Change::Remove),
             None => {}
         }
     }
@@ -612,6 +689,8 @@ impl State {
                 self.back(tx);
             }
             (Pick::Account, Some(country)) => {
+                // It may say that a country is missing.
+                self.account_error = None;
                 if !self.account.countries.remove(&country) {
                     self.account.countries.insert(country);
                 }
@@ -692,7 +771,7 @@ impl State {
         self.change_settings(|settings| settings.monthly_cap_bytes = cap);
     }
 
-    pub fn save_price(&mut self) {
+    pub fn save_price(&mut self, tx: &mut Tx) {
         let text = self.settings.price.text.trim();
         let price = parse_thousandths(text).filter(|price| *price > 0);
         if price.is_none() && !text.is_empty() {
@@ -708,6 +787,7 @@ impl State {
             Some(price) => prefs.set(PRICE, &price),
             None => prefs.remove(PRICE),
         });
+        self.tell("Saved.".to_owned(), tx);
     }
 
     /// Writes a preference away from the UI thread, because a slow disk must not hold up the
@@ -790,6 +870,12 @@ impl State {
     }
 }
 
+/// The numbers of a release, to compare. Text that is none counts as the oldest.
+fn version(text: &str) -> Vec<u32> {
+    let numbers: Result<_, _> = text.split('.').map(str::parse).collect();
+    numbers.unwrap_or_default()
+}
+
 /// Whether one state follows from the other within the same connection, as when the exit check
 /// reports the address.
 fn is_same_connection(old: &TunnelState, new: &TunnelState) -> bool {
@@ -840,5 +926,8 @@ fn failed(task: &Task) -> &'static str {
         Task::ReadConfig => "The file cannot be used, and nothing was changed.",
         Task::ImportConfig => "The configuration was not replaced.",
         Task::BrowserLink => "The browser link did not run.",
+        Task::Setup(Change::Install) => "Ekorre was not set up.",
+        Task::Setup(Change::Authorize) => "This account was not allowed.",
+        Task::Setup(Change::Remove) => "The background service was not removed.",
     }
 }
