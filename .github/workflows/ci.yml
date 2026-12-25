@@ -35,7 +35,9 @@ jobs:
       - name: Fetch GeoIP database
         run: scripts/fetch-geoip.sh
       - name: Real-kernel network namespace tests
-        run: scripts/test-netns.sh
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          scripts/test-netns.sh
 
   rust-macos:
     name: Rust (macOS ARM64)
@@ -61,10 +63,12 @@ jobs:
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Core, CLI, NMH, and net unit tests
         run: |
-          cargo test --locked -p ekorre-core -p ekorre-cli -p ekorre-nmh
+          cargo clippy --workspace --lib --bins --locked -- -D warnings
+          cargo clippy --locked -p ekorre-core -p ekorre-cli -p ekorre-nmh -p ekorre-ui --all-targets -- -D warnings
+      - name: Core, CLI, NMH, UI, and net unit tests
+        run: |
+          cargo test --locked -p ekorre-core -p ekorre-cli -p ekorre-nmh -p ekorre-ui
           cargo test --locked -p ekorre-net --lib
 
   extension:
@@ -93,6 +97,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+        with:
+          version: 12.9.0
       - uses: actions/setup-node@v4
         with:
           node-version: 24

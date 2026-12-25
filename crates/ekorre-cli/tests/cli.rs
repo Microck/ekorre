@@ -725,9 +725,15 @@ fn a_config_travels_through_a_private_file_and_back() {
     daemon.seen.try_iter().for_each(drop);
     let ran = daemon.run(&["config", "import", name], "");
     assert!(ran.err.contains("--yes") && ran.code == 1, "{ran:?}");
-    assert_eq!(daemon.seen.try_iter().count(), 0);
+    // Dropping the previous export's Client sends a trailing GetStatus asynchronously; assert the
+    // refused import never even connected or sent ImportConfig.
+    assert!(!daemon.seen.try_iter().any(|request| matches!(
+        request,
+        Request::Hello { .. } | Request::ImportConfig { .. }
+    )));
     assert_eq!(daemon.run(&["config", "import", name, "--yes"], "").code, 0);
-    assert_eq!(daemon.request(), Request::ImportConfig { document });
+    let expected = Request::ImportConfig { document };
+    assert!(daemon.seen.try_iter().any(|request| request == expected));
 }
 
 #[test]
