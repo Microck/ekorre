@@ -19,7 +19,10 @@ use ekorre_core::{
     sentence, write_private_file,
 };
 
-use crate::banner::Problem;
+use crate::{
+    banner::Problem,
+    setup::{self, Change, Outcome},
+};
 
 const RETRY_EVERY: Duration = Duration::from_secs(3);
 
@@ -28,6 +31,7 @@ const RETRY_EVERY: Duration = Duration::from_secs(3);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub status: Status,
+    pub daemon_version: String,
     /// `None` when the daemon cannot read its configuration. The status says why.
     pub settings: Option<Settings>,
     pub usage: Option<Usage>,
@@ -61,6 +65,7 @@ pub enum Task {
     ReadConfig,
     ImportConfig,
     BrowserLink,
+    Setup(Change),
 }
 
 impl Task {
@@ -90,6 +95,7 @@ pub enum Reply {
     ConfigRead(Box<ConfigExport>),
     /// What `ekorre-nmh` printed.
     BrowserLink(String),
+    Setup(Outcome),
 }
 
 pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;
@@ -189,6 +195,14 @@ impl Service {
         });
     }
 
+    /// Adds, updates or removes the service itself. It works without one, and waits until the user
+    /// has answered the password prompt.
+    pub fn set_up(&self, change: Change) {
+        self.reply_with(Task::Setup(change), move |_| {
+            setup::run(change).map(Reply::Setup)
+        });
+    }
+
     fn reply_with(
         &self,
         task: Task,
@@ -285,6 +299,7 @@ fn first_snapshot(client: &Client) -> Result<Snapshot, ClientError> {
     client.subscribe()?;
     Ok(Snapshot {
         status: client.status()?,
+        daemon_version: client.daemon_version().to_owned(),
         settings: optional(client.get_settings())?,
         usage: optional(client.get_usage())?,
         inventory: inventory(client)?,

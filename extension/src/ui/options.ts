@@ -132,7 +132,7 @@ const preview = find("#preview", HTMLElement);
 
 setSchemes(importForm, SCHEMES);
 importCountry.replaceChildren(
-  make("option", { value: "" }, "Not set"),
+  make("option", { value: "" }, "Choose a country"),
   ...SORTED_COUNTRIES.map((code) => make("option", { value: code }, countryName(code))),
 );
 

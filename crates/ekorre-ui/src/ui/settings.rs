@@ -6,11 +6,12 @@ use rune::{El, FileDialogOptions, SurfaceFit, Tx, col, el, row};
 
 use super::{
     FieldSpec, Kind, block, body, button, field, group, hint, link_row, paragraph, question, radio,
-    remark, section, segments, sunken, switch, web_link,
+    remark, remove_button, section, segments, sunken, switch, web_link,
 };
 use crate::{
     model::{Confirm, Field, LOGO_SIZE, Page, Pick, State, Unit},
     service::{BrowserCommand, Task},
+    setup::{Change, Setup},
     status::month_usage,
     theme::theme,
 };
@@ -61,6 +62,15 @@ fn pages(s: &State, has_settings: bool) -> El {
             "Configuration file",
             "",
             Page::Configuration,
+        ));
+    }
+    if has_service(s) {
+        let version = s.online().map(|online| online.daemon_version.as_str());
+        rows.push(open(
+            "open-service",
+            "Background service",
+            version.unwrap_or("Stopped"),
+            Page::Service,
         ));
     }
     rows.push(open(
@@ -124,7 +134,7 @@ fn connection(s: &State, settings: &Settings) -> Vec<El> {
     } else if !can_start {
         "Add a proxy first."
     } else if settings.can_block_while_idle() && !cfg!(target_os = "macos") {
-        "No internet traffic leaves this device until that connection is ready."
+        "The internet is blocked until that connection is ready."
     } else {
         "Ekorre connects by itself. Until then, apps go online directly."
     };
@@ -289,7 +299,7 @@ pub fn data(s: &State) -> El {
             button("save-price", "Save price", Kind::Secondary, true).on_press(
                 |s: &mut State, tx: &mut Tx| {
                     tx.instant();
-                    s.save_price();
+                    s.save_price(tx);
                 },
             ),
         );
@@ -443,6 +453,77 @@ pub fn browser(s: &State) -> El {
     body([view])
 }
 
+/// Whether there is a service that this app put there, running or not.
+fn has_service(s: &State) -> bool {
+    match s.setup {
+        Setup::Ready { is_installed } => is_installed || s.online().is_some(),
+        Setup::Elsewhere | Setup::MoveFirst => false,
+    }
+}
+
+pub fn service(s: &State) -> El {
+    // It can be removed while the page is open.
+    if !has_service(s) {
+        return body([remark("Ekorre has no background service on this Mac.")]);
+    }
+    if s.confirm == Some(Confirm::RemoveService) {
+        return body([question(
+            "Ekorre disconnects, and apps go online directly, without a proxy. Your proxies and \
+             their passwords stay on this Mac for the next time. If you do not want that, cancel \
+             and remove them under Proxies first.",
+            "Remove service",
+            "Cancel",
+        )]);
+    }
+    let t = theme();
+    let is_free = !s.is_setting_up();
+    let state = match s.online() {
+        Some(online) => format!("Version {} is running.", online.daemon_version),
+        None => "It is not running.".to_owned(),
+    };
+    let label = if s.has_update() {
+        "Update service"
+    } else {
+        "Repair service"
+    };
+    body([
+        block("service")
+            .gap(t.space.s3)
+            .child(remark(state))
+            .child(hint(
+                "It carries your traffic and blocks it when a proxy fails, also while this window \
+                 is closed.",
+            ))
+            .child(
+                button("repair-service", label, Kind::Secondary, is_free)
+                    .on_press(|s: &mut State, _: &mut Tx| s.set_up(Change::Install)),
+            )
+            .child(hint(if is_free {
+                "Installs it again from this app and keeps your proxies. Your internet pauses for \
+                 a few seconds, and macOS asks for your password."
+            } else {
+                "Enter your password in the window from macOS. After that, it can take a minute."
+            })),
+        section("Uninstall"),
+        block("uninstall")
+            .gap(t.space.s3)
+            .child(hint(
+                "Remove the service before you move Ekorre to the Trash. Otherwise it keeps \
+                 running.",
+            ))
+            .child(
+                remove_button("remove-service", "Remove service", is_free).on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        tx.instant();
+                        s.notice = None;
+                        s.confirm = Some(Confirm::RemoveService);
+                        tx.focus("confirm-no", tx.by_keys());
+                    },
+                ),
+            ),
+    ])
+}
+
 /// The limits that `docs/ARCHITECTURE.md` says the app must state, for this system.
 fn limits() -> Vec<&'static str> {
     let mut limits = vec![
@@ -453,7 +534,9 @@ fn limits() -> Vec<&'static str> {
         limits.push("Nothing is protected before the Ekorre service starts, right after a boot.");
     }
     if cfg!(windows) {
-        limits.push("Windows Sandbox and older Hyper-V guests can go around the block.");
+        limits.push(
+            "Windows Sandbox, Hyper-V machines, and WSL on Windows 10 can go around the block.",
+        );
     }
     if cfg!(target_os = "linux") {
         limits.push(

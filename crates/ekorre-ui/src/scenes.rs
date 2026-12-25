@@ -15,7 +15,8 @@ use rune::{SecretInput, TextEdit};
 use crate::{
     banner::Problem,
     model::{Confirm, CountryList, Daemon, Notice, Page, Pick, State},
-    service::{Inventory, Snapshot},
+    service::{Inventory, Snapshot, Task},
+    setup::{Change, Setup},
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -31,6 +32,50 @@ pub const SCENES: &[Scene] = &[
     ("closed", |s| s.daemon = Daemon::Offline(Problem::Closed)),
     ("unexpected-reply", |s| {
         s.daemon = Daemon::Offline(Problem::UnexpectedReply)
+    }),
+    // The macOS app adds its own service.
+    ("move-first", |s| {
+        offline_mac(s, Problem::NotRunning, false);
+        s.setup = Setup::MoveFirst;
+    }),
+    ("set-up", |s| offline_mac(s, Problem::NotRunning, false)),
+    ("setting-up", |s| {
+        scene(s, "set-up");
+        s.busy = vec![Task::Setup(Change::Install)];
+    }),
+    ("set-up-failed", |s| {
+        scene(s, "set-up");
+        s.notice = Some(Notice {
+            text: "Ekorre was not set up. This copy of Ekorre is damaged. Download it again."
+                .to_owned(),
+            is_error: true,
+        });
+    }),
+    ("mac-stopped", |s| {
+        offline_mac(s, Problem::NotRunning, true);
+    }),
+    ("mac-not-allowed", |s| {
+        offline_mac(s, Problem::NotAllowed, true);
+    }),
+    ("mac-mismatch", |s| {
+        offline_mac(s, Problem::UnexpectedReply, true);
+    }),
+    ("mac-update", |s| {
+        online(s, connected(s.now, Mode::Tunnel));
+        s.setup = Setup::Ready { is_installed: true };
+        snapshot(s).daemon_version = "0.0.9".to_owned();
+    }),
+    ("mac-updating", |s| {
+        scene(s, "mac-update");
+        s.busy = vec![Task::Setup(Change::Install)];
+    }),
+    ("mac-removed", |s| {
+        scene(s, "set-up");
+        s.notice = Some(Notice {
+            text: "The background service is gone. You can move Ekorre to the Trash now."
+                .to_owned(),
+            is_error: false,
+        });
     }),
     ("empty", |s| {
         online(s, idle(false));
@@ -310,6 +355,18 @@ pub const SCENES: &[Scene] = &[
             secrets: None,
         })));
     }),
+    ("service", |s| {
+        sub_page(s, Page::Service);
+        s.setup = Setup::Ready { is_installed: true };
+    }),
+    ("service-stopped", |s| {
+        offline_mac(s, Problem::NotRunning, true);
+        s.pages = vec![Page::Settings, Page::Service];
+    }),
+    ("remove-service-question", |s| {
+        scene(s, "service");
+        s.confirm = Some(Confirm::RemoveService);
+    }),
     ("about", |s| sub_page(s, Page::About)),
 ];
 
@@ -320,6 +377,11 @@ pub fn scene(state: &mut State, name: &str) {
         .find(|(known, _)| *known == name)
         .expect("the scene exists");
     apply(state);
+}
+
+fn offline_mac(s: &mut State, problem: Problem, is_installed: bool) {
+    s.daemon = Daemon::Offline(problem);
+    s.setup = Setup::Ready { is_installed };
 }
 
 fn page(s: &mut State, page: Page) {
@@ -504,6 +566,7 @@ pub fn online(s: &mut State, state: TunnelState) {
     s.recent = vec![country("SE"), country("JP")];
     s.daemon = Daemon::Online(Box::new(Snapshot {
         status: Status::new(state),
+        daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
         settings: Some(settings),
         usage: Some(Usage {
             session: ByteCount {

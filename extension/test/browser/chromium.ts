@@ -501,7 +501,7 @@ try {
       await connectTo("Sweden", "Gate");
       await waitForPlace("Sweden");
       const { details } = await waitFor("Connected", "Gate");
-      assert.match(details, /^Private windows are excluded/);
+      assert.match(details, /^Only this browser uses the proxy\.Private windows go online directly/);
       assert.deepEqual(await onMap(), { ring: GREEN, country: "SE", head: MASKED });
       await popup.shot("popup-connected", 340, 540);
       await measurePopup("connected, with the notice about private windows");

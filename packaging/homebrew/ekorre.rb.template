@@ -16,10 +16,28 @@ cask "ekorre" do
   binary "#{appdir}/Ekorre.app/Contents/MacOS/ekorre"
   binary "#{appdir}/Ekorre.app/Contents/MacOS/ekorre-nmh"
 
-  caveats <<~EOS
-    To install the privileged daemon service, follow:
-      https://ekorre.micr.dev/docs/guides/packaging-and-services/
-  EOS
+  # Not under `uninstall`, which also runs before every upgrade and would leave traffic unprotected.
+  # Homebrew stops the service first, then runs the script, then deletes. The script goes through `sh`
+  # because only root can see whether `ekorred` is still there.
+  zap launchctl: "com.ekorre.daemon",
+      script:    {
+        executable: "/bin/sh",
+        args:       ["-c", '[ ! -x "$1" ] || "$1" reset-network', "sh",
+                     "/Library/Application Support/Ekorre/bin/ekorred"],
+        sudo:       true,
+      },
+      delete:    [
+        "/Library/Application Support/Ekorre",
+        "/Library/LaunchDaemons/com.ekorre.daemon.plist",
+        "/Library/Logs/Ekorre.log",
+      ],
+      trash:     "~/Library/Application Support/Ekorre"
 
-  zap trash: "~/Library/Application Support/Ekorre"
+  caveats <<~EOS
+    Open Ekorre and click "Set up Ekorre" to add its background service.
+    After an upgrade, open it again and click "Update".
+
+    Before you uninstall, open Settings > Background service in Ekorre and
+    click "Remove service". Otherwise the service keeps running.
+  EOS
 end

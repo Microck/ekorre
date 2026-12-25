@@ -21,7 +21,7 @@ Every `rust` block here compiled, and every `json` block marked `wire:` parsed i
 | Extension | The built extension ran in Chromium 159 and Firefox 162, paired through `ekorre-nmh` with `ekorred-dev` | `scripts/test-e2e.sh` repeats it |
 | DB-IP Country Lite | `https://download.db-ip.com/free/dbip-country-lite-2026-12.mmdb.gz`, 4.2 MB, read correctly by `maxminddb` 0.34.1 | Section 9 |
 
-Not tested: the Linux systemd units, macOS `launchd` plist, sleep/wake recovery on macOS and Windows, Windows Hyper-V/WSL guest blocking with active guests, a real Windows reboot under boot-block filters, `ekorre-ui` and the browser extension on macOS or Windows, a visible tray icon in a real desktop panel, Rune on a GPU, and the Oxylabs, Bright Data, IPRoyal and Webshare presets against live accounts (`decodo-residential` is live-tested across `http`, `https`, `socks5`, `rotating` and `sticky`).
+Not tested: sleep on physical machines, and the Oxylabs, Bright Data, IPRoyal and Webshare presets against live accounts (`decodo-residential` is live-tested across `http`, `https`, `socks5`, `rotating` and `sticky`).
 
 ## 2. Design rules
 
@@ -1058,7 +1058,7 @@ table inet ekorre {
 
 ### 6.6 macOS, Windows and the desktop proxy
 
-Linux `systemd` units and `.deb` packaging (`ekorred.service`, `ekorre-boot-block.service`, `nft` flush recovery, `SIGKILL` restart, reboot boot-block, and `reset-network`) have been verified in Debian 12 PID 1 `systemd` containers. macOS (`Ekorre.app` + `.dmg`, `com.ekorre.daemon.plist`, `KeepAlive` respawn, `event=Woke` on pause/resume, `pf`, `utun`, `route`, `SCDynamicStore`, `networksetup`, System Keychain, live interactive `Ekorre.app` Metal window + menu bar tray, and `ekorre-nmh` relay) has been verified live on a macOS 27.2.1 ARM64 VM. Windows (`install-service.ps1`, Windows service, named pipe, DPAPI, WFP runtime and boot-time/persistent filters across a real power-cycle reboot, in-process COM/WMI Hyper-V firewall policy toggle against a registered VM creator, Wintun, `CreateIpForwardEntry2` host-route pinning, WinINET, live `ekorre-ui.exe` window + system tray, and real Microsoft Edge paired extension through `ekorre-nmh.exe`) has been verified live on a Windows 11 Pro 26H2 ARM64 VM. Hardware S3 sleep/wake on Windows and live nested Hyper-V/WSL2 guest packets remain untested because the ARM64 VM hypervisor disables nested virtualization and ACPI sleep states.
+Linux `systemd` units and `.deb` packaging (`ekorred.service`, `ekorre-boot-block.service`, `nft` flush recovery, `SIGKILL` restart, reboot boot-block, and `reset-network`) have been verified in Debian 12 PID 1 `systemd` containers. macOS (`Ekorre.app` + `.dmg`, `com.ekorre.daemon.plist`, `KeepAlive` respawn, `event=Woke` on pause/resume, `pf`, `utun`, `route`, `SCDynamicStore`, `networksetup`, System Keychain, live interactive `Ekorre.app` Metal window + menu bar tray, and `ekorre-nmh` relay) has been verified live on a macOS 27.2.1 ARM64 VM. Windows (`install-service.ps1`, Windows service, named pipe, DPAPI, WFP runtime and boot-time/persistent filters across a real power-cycle reboot, in-process COM/WMI Hyper-V firewall policy toggle against a registered VM creator, Wintun, `CreateIpForwardEntry2` host-route pinning, WinINET, live `ekorre-ui.exe` window + system tray, and real Microsoft Edge paired extension through `ekorre-nmh.exe`) has been verified live on a Windows 11 Pro 26H2 ARM64 VM. Recovery from hibernation also ran live there, with no direct connection. WSL2 traffic was seen blocked by the same setting on a physical Windows 11 laptop. Sleep on a physical Windows machine remains untested.
 
 | Need | macOS | Windows |
 |---|---|---|
@@ -1068,7 +1068,7 @@ Linux `systemd` units and `.deb` packaging (`ekorred.service`, `ekorre-boot-bloc
 | Daemon identity | `pf` rule on `user root` and the upstream address | WFP condition on the daemon's application ID and the upstream address |
 | Routes | Same split routes, through `/sbin/route` | Same split routes. Set the IPv4 and IPv6 interface metric to 1 |
 | Boot block | Not possible. Say so in the app | Persistent WFP filters |
-| Hyper-V and WSL | Not applicable | The default outbound action of the Hyper-V firewall, on Windows 11 22H2 or later: `Block` while a policy holds, `NotConfigured` for `Open`. Windows keeps it across a reboot, so every `Open` sets it, whatever the daemon remembers, and so does a start that finds no filters. Warn on older systems |
+| Hyper-V and WSL | Not applicable | The default outbound action of the Hyper-V firewall, on Windows 11 22H2 or later: `Block` while a policy holds, `NotConfigured` for `Open`. Windows registers only WSL there, so ordinary Hyper-V machines are not covered. The file `guest-block` lists the settings that Ekorre changed, and only those are lifted, so a block of the user stays. Windows keeps the setting across a reboot, so every `Open` lifts it, whatever the daemon remembers, and so does a start that finds no filters. Warn on older systems |
 | Sleep | A gap between the wall clock and the clock that stops during sleep, looked for every 3 seconds. The block holds until then | `SERVICE_CONTROL_POWEREVENT` |
 
 Desktop proxy, set for the user whose client sent `connect`:
@@ -1455,7 +1455,7 @@ Tests must never use the live socket, state directory or host firewall. `ekorred
 
 - Ping and other non-TCP, non-UDP traffic does not work.
 - macOS has no protection before the daemon starts.
-- Windows Sandbox and old Hyper-V guests can bypass the firewall.
+- Windows Sandbox and Hyper-V machines other than WSL bypass the firewall.
 - The provider sees every destination.
 
 **Before a public release:**
@@ -1464,6 +1464,6 @@ Tests must never use the live socket, state directory or host firewall. `ekorred
 |---|---|
 | Replace the four `assets/icons/ekorre-*.svg` files and run `assets/icons/build.sh` | `assets/README.md` says the squirrel is traced from a political party's logo with no licence on file. The research report advises against shipping it, masked or not |
 | Test the remaining presets with real accounts | `decodo-residential` is verified live; Oxylabs, Bright Data, IPRoyal and Webshare come from documentation only |
-| Finish remaining macOS and Windows checks | Core daemon networking ran on macOS 27.2.1 and Windows 11 26H2 ARM64 VMs; `launchd`, sleep/wake, active Hyper-V/WSL blocking, reboot boot-block, `ekorre-ui` and browser extension still need testing there |
+| Finish remaining macOS and Windows checks | Core daemon networking ran on macOS 27.2.1 and Windows 11 26H2 ARM64 VMs; only sleep on physical machines still needs testing |
 | 72-hour run with repeated exit checks | Finds leaks after sleep and network changes |
 | Mozilla's answer on data consent | Section 8 |

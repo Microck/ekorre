@@ -3,8 +3,8 @@
 //! for a line that reads in two ways.
 
 use ekorre_core::{
-    CountryCode, ImportOutcome, ImportRow, ParsedOutcome, ParsedRow, Scheme, Secret, UpstreamProxy,
-    format_endpoint,
+    CountryCode, ImportError, ImportOutcome, ImportRow, ParsedOutcome, ParsedRow, Scheme, Secret,
+    UpstreamProxy, format_endpoint,
     ipc::{Client, ClientError},
     parse_list, sentence,
 };
@@ -152,7 +152,13 @@ pub fn describe(row: &ParsedRow) -> (String, String) {
         }
         ParsedOutcome::Ambiguous { .. } => (
             format!("Line {}", row.line),
-            "Ambiguous line. Which part is the proxy?".to_owned(),
+            "This line reads in two ways. Which address is the proxy?".to_owned(),
+        ),
+        ParsedOutcome::Invalid {
+            reason: ImportError::MissingPort,
+        } => (
+            format!("Line {}", row.line),
+            "The port is missing. Ask your seller for the number after the address.".to_owned(),
         ),
         ParsedOutcome::Invalid { reason } => {
             (format!("Line {}", row.line), sentence(&reason.to_string()))
@@ -183,8 +189,6 @@ pub fn proxies(count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ekorre_core::ImportError;
-
     use super::*;
 
     fn form(text: &str) -> ImportForm {
@@ -224,8 +228,14 @@ mod tests {
         assert_eq!(
             described,
             [
-                pair("Line 4", "The port is missing."),
-                pair("Line 5", "Ambiguous line. Which part is the proxy?"),
+                pair(
+                    "Line 4",
+                    "The port is missing. Ask your seller for the number after the address."
+                ),
+                pair(
+                    "Line 5",
+                    "This line reads in two ways. Which address is the proxy?"
+                ),
                 pair("Line 6", "Use http, https, socks4 or socks5."),
                 pair("203.0.113.7:8080", "HTTP, alice, with a password"),
             ]

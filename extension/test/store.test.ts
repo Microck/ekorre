@@ -268,14 +268,18 @@ describe("the popup", () => {
 
   test("says what a connection does not cover", () => {
     const connected: View = { ...view, situation: { kind: "connected" }, choice: own };
-    expect(headline(connected).sentences).toEqual([]);
+    expect(headline(connected)).toMatchObject({
+      sentences: ["Only this browser uses the proxy."],
+      tone: "quiet",
+    });
+    expect(headline({ ...connected, situation: { kind: "desktop" } }).sentences).toEqual([]);
     const { sentences, tone } = headline({
       ...connected,
       isLoginRejected: true,
       coversPrivateWindows: false,
     });
-    expect(sentences).toHaveLength(2);
-    expect(sentences[0]).toBe("The proxy rejected the username or password.");
+    expect(sentences).toHaveLength(3);
+    expect(sentences[1]).toBe("The proxy rejected the username or password.");
     expect(tone).toBe("warning");
   });
 

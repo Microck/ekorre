@@ -17,7 +17,10 @@ use ekorre_core::{
     sentence,
 };
 
-use crate::theme::{Logo, Look, TrayMark, theme};
+use crate::{
+    setup::Setup,
+    theme::{Logo, Look, TrayMark, theme},
+};
 
 /// How long "Sign in to Wi-Fi" opens the firewall. The daemon accepts 1 to 10 minutes.
 pub const SIGN_IN_MINUTES: u8 = 5;
@@ -67,6 +70,12 @@ pub enum Action {
     AddProxies,
     RaiseCap,
     FindService,
+    // The rest is only for an app that sets up its own service, as on macOS.
+    SetUp,
+    Repair,
+    /// Lets this user control a service that is there.
+    Allow,
+    Quit,
 }
 
 impl Action {
@@ -81,6 +90,10 @@ impl Action {
             Self::ChooseCountry => "Switch country",
             Self::AddProxies => "Add proxies",
             Self::RaiseCap => "Change data cap",
+            Self::SetUp => "Set up Ekorre",
+            Self::Repair => "Repair Ekorre",
+            Self::Allow => "Allow this account",
+            Self::Quit => "Quit Ekorre",
         }
     }
 }
@@ -159,20 +172,31 @@ impl Banner {
     }
 
     /// Without the daemon nothing is known about protection, so nothing is claimed.
-    pub fn offline(problem: &Problem) -> Self {
+    pub fn offline(problem: &Problem, setup: Setup) -> Self {
+        match setup {
+            Setup::Elsewhere => {}
+            Setup::MoveFirst => return Self::move_first(),
+            Setup::Ready { is_installed } => return Self::set_up(problem, is_installed),
+        }
         let (failure, what_to_do) = match problem {
             Problem::NotRunning => (
                 "is not running",
-                "Start ekorred, then try again.".to_owned(),
+                // The Linux packages leave the service off until someone turns it on.
+                if cfg!(target_os = "linux") {
+                    "Turn it on, then try again: sudo systemctl enable --now ekorre-boot-block ekorred"
+                } else {
+                    "Restart the computer, then try again."
+                }
+                .to_owned(),
             ),
             Problem::NotAllowed => (
                 "refused this account",
-                "This account is not authorized to control Ekorre. Run: ekorred authorize <user>"
+                "This account is not authorized to control Ekorre. An administrator can allow it with: ekorred authorize <user>"
                     .to_owned(),
             ),
             Problem::Closed => (
                 "closed the connection unexpectedly",
-                "It may have stopped. Start ekorred, then try again.".to_owned(),
+                "It may have stopped. Restart the computer, then try again.".to_owned(),
             ),
             Problem::UnexpectedReply => {
                 ("sent an unexpected reply", "Reinstall Ekorre.".to_owned())
@@ -183,6 +207,79 @@ impl Banner {
             format!("The Ekorre service {failure}, so protection status is unknown."),
             what_to_do,
         ])
+    }
+
+    fn move_first() -> Self {
+        Self {
+            title: "Move Ekorre first".to_owned(),
+            main: Action::Quit,
+            quick: None,
+            ..Self::unknown(vec![
+                "Ekorre is not in your Applications folder yet, so it cannot be set up.".to_owned(),
+                "Quit Ekorre, drag it to Applications, then open it from there.".to_owned(),
+            ])
+        }
+    }
+
+    /// The same problems for people who never heard of a service, with a button for each.
+    fn set_up(problem: &Problem, is_installed: bool) -> Self {
+        let (title, lines, main) = match problem {
+            Problem::NotRunning if !is_installed => (
+                "One step left",
+                [
+                    "Ekorre needs a helper that runs in the background. It sends your internet \
+                     traffic through your proxies and blocks it when a proxy fails.",
+                    "macOS asks for your password to add it. You do this only once.",
+                ],
+                Action::SetUp,
+            ),
+            Problem::NotRunning | Problem::Closed => (
+                "Status unknown",
+                [
+                    "Ekorre's background service has stopped, so protection status is unknown.",
+                    "It usually starts again within seconds. If it does not, repair it. macOS asks \
+                     for your password.",
+                ],
+                Action::Repair,
+            ),
+            Problem::NotAllowed => (
+                "Status unknown",
+                [
+                    "This account may not control Ekorre yet, so protection status is unknown.",
+                    "Allow it once to use Ekorre here. macOS asks for an administrator's password.",
+                ],
+                Action::Allow,
+            ),
+            // An update of the app can leave a service that speaks another language.
+            Problem::UnexpectedReply | Problem::Refused(_) => (
+                "Status unknown",
+                [
+                    "Ekorre's background service does not fit this version of the app, so \
+                     protection status is unknown.",
+                    "Repair Ekorre to bring both to the same version. macOS asks for your password.",
+                ],
+                Action::Repair,
+            ),
+        };
+        Self {
+            title: title.to_owned(),
+            main,
+            // The password prompt belongs to the window that explains it.
+            quick: None,
+            ..Self::unknown(lines.map(str::to_owned).to_vec())
+        }
+    }
+
+    /// While the password prompt is open and the service starts. The rest stays as it was.
+    pub fn setting_up(self) -> Self {
+        Self {
+            lines: vec![
+                "Enter your password in the window from macOS. After that, it can take a minute."
+                    .to_owned(),
+            ],
+            main_enabled: false,
+            ..self
+        }
     }
 
     fn unknown(lines: Vec<String>) -> Self {
@@ -214,12 +311,12 @@ impl Banner {
             Protection::FullDevice => (
                 Look::Connected,
                 label(Look::Connected),
-                vec!["All internet traffic goes through your proxy.".to_owned()],
+                vec!["Every app on this device goes online through your proxy.".to_owned()],
             ),
             Protection::ProxyAwareAppsOnly => (
                 Look::ProxyBypass,
                 label(Look::ProxyBypass),
-                vec!["Apps may bypass this. There is no kill switch.".to_owned()],
+                vec!["Only some apps use your proxy. Others go online directly, and nothing is blocked if it fails.".to_owned()],
             ),
             Protection::Blocking => blocking(state),
             Protection::None => unprotected(state),
@@ -294,12 +391,14 @@ fn blocking(state: &TunnelState) -> Text {
             label(Look::Connecting),
             vec![
                 progress(*mode, *stage),
-                "Traffic stays blocked until the connection is ready.".to_owned(),
+                "The internet is blocked until the connection is ready.".to_owned(),
             ],
         ),
         TunnelState::Blocked { reason, .. } => {
             let mut lines = vec![
-                "No internet traffic leaves this device.".to_owned(),
+                "The internet is blocked on this device until Ekorre reconnects or you \
+                 disconnect."
+                    .to_owned(),
                 sentence(&reason.to_string()),
             ];
             lines.extend(advice(reason).map(str::to_owned));
@@ -308,12 +407,12 @@ fn blocking(state: &TunnelState) -> Text {
         TunnelState::Disconnected { .. } => (
             Look::Disconnected,
             label(Look::Disconnected),
-            vec!["No internet traffic leaves this device until you connect.".to_owned()],
+            vec!["The internet is blocked on this device until you connect.".to_owned()],
         ),
         _ => (
             Look::Blocked,
             label(Look::Blocked),
-            vec!["No internet traffic leaves this device.".to_owned()],
+            vec!["The internet is blocked on this device.".to_owned()],
         ),
     }
 }
@@ -331,7 +430,7 @@ fn unprotected(state: &TunnelState) -> Text {
         TunnelState::Disconnected { .. } => (
             Look::Disconnected,
             label(Look::Disconnected),
-            vec!["Traffic leaves this device directly.".to_owned()],
+            vec!["Apps go online directly. Websites see your real address.".to_owned()],
         ),
         TunnelState::Connecting { mode, stage, .. } => (
             Look::Connecting,
@@ -352,7 +451,7 @@ fn unprotected(state: &TunnelState) -> Text {
             Look::Connecting,
             "Disconnecting".to_owned(),
             // The state does not say which mode ends, so this must be true in both.
-            vec!["Traffic may leave this device directly.".to_owned()],
+            vec!["Websites may see your real address.".to_owned()],
         ),
         // Only system-proxy mode gets here. It has no firewall, so "blocked" would be a lie.
         TunnelState::Blocked { reason, .. } => {
@@ -372,11 +471,11 @@ fn unprotected(state: &TunnelState) -> Text {
             Look::Blocked,
             "Not protected".to_owned(),
             vec![
-                "Traffic may leave this device directly.".to_owned(),
+                "Websites may see your real address.".to_owned(),
                 sentence(&reason.to_string()),
                 match reason {
                     ErrorReason::FirewallFailed { .. } => {
-                        "Try again. If it fails again, restart the Ekorre service.".to_owned()
+                        "Try again. If it fails again, restart the computer.".to_owned()
                     }
                     ErrorReason::ConfigUnreadable { .. }
                     | ErrorReason::SecretStoreFailed { .. } => {
@@ -519,7 +618,7 @@ fn countdown(status: &Status, now: UnixMillis) -> Option<String> {
             },
             Protection::None,
         ) => Some(format!(
-            "Web traffic and DNS leave this device directly for {}. Then Ekorre reconnects to {}.",
+            "Web pages open without your proxy for {}. Then Ekorre reconnects to {}.",
             time_left(resume.at, now),
             resume.country.name()
         )),

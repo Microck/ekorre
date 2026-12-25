@@ -143,14 +143,13 @@ fn no_pair_of_state_and_protection_claims_more_than_the_protection() {
 
             let is_full = protection == Protection::FullDevice;
             assert_eq!(banner.look == Look::Connected, is_full, "{status:?}");
-            assert_eq!(text.contains("All internet traffic goes"), is_full);
+            assert_eq!(text.contains("Every app on this device goes"), is_full);
 
             let is_proxy = protection == Protection::ProxyAwareAppsOnly;
             assert_eq!(banner.look == Look::ProxyBypass, is_proxy, "{status:?}");
-            assert_eq!(text.contains("There is no kill switch"), is_proxy);
+            assert_eq!(text.contains("nothing is blocked if it fails"), is_proxy);
 
-            let holds = text.contains("No internet traffic leaves")
-                || text.contains("Traffic stays blocked");
+            let holds = text.contains("The internet is blocked");
             assert_eq!(
                 holds,
                 protection == Protection::Blocking,
@@ -256,10 +255,12 @@ fn the_tunnel_is_green_and_masked() {
 fn system_proxy_mode_warns_and_never_says_protected() {
     let banner = show(connected(Mode::SystemProxy));
     assert_eq!(banner.look, Look::ProxyBypass);
-    assert_eq!(banner.title, "System proxy");
+    assert_eq!(banner.title, "Partly connected");
     assert_eq!(
         banner.lines,
-        ["Apps may bypass this. There is no kill switch."]
+        [
+            "Only some apps use your proxy. Others go online directly, and nothing is blocked if it fails."
+        ]
     );
     // Not in any other state of this mode either, nor a firewall or a tunnel that it lacks.
     for state in every_state() {
@@ -334,7 +335,7 @@ fn a_block_names_its_reason_and_the_ways_out() {
     assert_eq!(
         banner.lines,
         [
-            "No internet traffic leaves this device.",
+            "The internet is blocked on this device until Ekorre reconnects or you disconnect.",
             "The proxy did not answer in time."
         ]
     );
@@ -392,7 +393,10 @@ fn the_retry_counts_down() {
 fn disconnected_is_unmasked_and_says_where_traffic_goes() {
     let open = show(idle(false));
     assert_eq!(open.title, "Disconnected");
-    assert_eq!(open.lines, ["Traffic leaves this device directly."]);
+    assert_eq!(
+        open.lines,
+        ["Apps go online directly. Websites see your real address."]
+    );
     assert_eq!((open.logo, open.tray), (Logo::Off, TrayMark::Off));
     assert_eq!(open.main, Action::Connect(sweden()));
 
@@ -400,7 +404,7 @@ fn disconnected_is_unmasked_and_says_where_traffic_goes() {
     assert_eq!(held.title, "Disconnected");
     assert_eq!(
         held.lines,
-        ["No internet traffic leaves this device until you connect."]
+        ["The internet is blocked on this device until you connect."]
     );
     assert_eq!((held.logo, held.tray), (Logo::Off, TrayMark::Off));
     assert_eq!((open.tone, held.tone), (Tone::Look, Tone::Held));
@@ -422,7 +426,7 @@ fn signing_in_to_wifi_says_that_traffic_is_direct_and_for_how_long() {
     assert_eq!(banner.title, "Sign in to Wi-Fi");
     assert_eq!(
         banner.countdown.unwrap(),
-        "Web traffic and DNS leave this device directly for 4 more minutes. Then Ekorre \
+        "Web pages open without your proxy for 4 more minutes. Then Ekorre \
          reconnects to Sweden."
     );
     assert_eq!(banner.main, Action::Reconnect(sweden()));
@@ -464,7 +468,7 @@ fn without_the_daemon_nothing_is_claimed() {
         refused(ErrorCode::Forbidden, "No."),
         refused(ErrorCode::ProtocolMismatch, "No."),
     ] {
-        let banner = Banner::offline(&error.into());
+        let banner = Banner::offline(&error.into(), Setup::Elsewhere);
         assert_eq!(banner.look, Look::Unknown);
         assert_eq!((banner.logo, banner.tray), (Logo::Off, TrayMark::Off));
         assert_eq!(banner.main, Action::FindService);
@@ -477,7 +481,11 @@ fn without_the_daemon_nothing_is_claimed() {
 /// "Not authorized" is the remedy for one cause only.
 #[test]
 fn each_reason_for_no_service_has_its_own_words() {
-    let says = |error: ClientError| Banner::offline(&error.into()).lines.join(" ");
+    let says = |error: ClientError| {
+        Banner::offline(&error.into(), Setup::Elsewhere)
+            .lines
+            .join(" ")
+    };
     for (error, words) in [
         (
             ClientError::Unreachable(ErrorKind::NotFound.into()),
@@ -503,4 +511,37 @@ fn each_reason_for_no_service_has_its_own_words() {
     ] {
         assert!(says(error).contains("not authorized to control Ekorre"));
     }
+}
+
+/// The app sets up its own service there, so nobody needs a terminal.
+#[test]
+fn where_the_app_can_help_every_problem_has_a_button_for_it() {
+    let missing = ClientError::Unreachable(ErrorKind::NotFound.into());
+    for (error, is_installed, action) in [
+        (missing, false, Action::SetUp),
+        (
+            ClientError::Unreachable(ErrorKind::ConnectionRefused.into()),
+            true,
+            Action::Repair,
+        ),
+        (ClientError::Disconnected, true, Action::Repair),
+        (ClientError::UnexpectedReply, true, Action::Repair),
+        (
+            refused(ErrorCode::ProtocolMismatch, "No."),
+            true,
+            Action::Repair,
+        ),
+        (refused(ErrorCode::Forbidden, "No."), true, Action::Allow),
+    ] {
+        let banner = Banner::offline(&error.into(), Setup::Ready { is_installed });
+        assert_eq!((banner.main, banner.quick), (action, None));
+        assert_eq!((banner.look, banner.logo), (Look::Unknown, Logo::Off));
+        let text = banner.lines.join(" ");
+        assert!(
+            text.contains("password") && !text.contains("ekorred"),
+            "{text}"
+        );
+    }
+    let banner = Banner::offline(&Problem::NotRunning, Setup::MoveFirst);
+    assert_eq!(banner.main, Action::Quit);
 }

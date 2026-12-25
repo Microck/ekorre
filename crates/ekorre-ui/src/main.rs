@@ -12,6 +12,7 @@ mod model;
 #[cfg(any(test, debug_assertions))]
 mod scenes;
 mod service;
+mod setup;
 mod status;
 mod theme;
 mod tray;
@@ -25,6 +26,7 @@ use rune::{App, AppHandle, AppSpec, TrayEvent, prefs::Prefs};
 use crate::{
     model::State,
     service::Service,
+    setup::Setup,
     theme::{FONTS, theme},
     tray::{OPEN, QUIT, TrayLink},
 };
@@ -47,6 +49,9 @@ fn main() {
     }
 
     let app = App::new(spec()).keep_running();
+    // It puts the buttons of the window in the middle of the header.
+    #[cfg(target_os = "macos")]
+    let app = app.titlebar(rune::Titlebar::new(theme().size.header));
     let handle = app.handle();
     let waker = handle.clone();
     let app = app.init(move || {
@@ -59,6 +64,10 @@ fn main() {
         };
         let mut state = State::new(Service::detached(), &prefs, Arc::new(move || waker.wake()));
         state.maps.waits = rune::is_headless();
+        // Scenes say themselves what they show, and nothing may ask for a password in a smoke test.
+        if !is_smoke_test && !rune::is_headless() {
+            state.setup = Setup::of_this_program();
+        }
         state
     });
     // The first frame does not wait for the daemon or the tray. Rune calls this again for every new

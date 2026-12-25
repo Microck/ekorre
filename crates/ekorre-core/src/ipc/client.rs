@@ -32,6 +32,7 @@ use crate::{
 /// Dropping it closes the connection, which ends its leases and its [`Events`].
 pub struct Client {
     connection: Arc<Connection>,
+    daemon_version: String,
 }
 
 /// Events in the order the daemon sent them. Ends when the connection does. Nothing arrives before
@@ -58,7 +59,8 @@ const HELLO_ID: u64 = 1;
 
 /// Runs before the reader thread starts, so nothing here has to wait its turn. The daemon says
 /// nothing more until the next request, so the buffer can go.
-fn say_hello(mut stream: &Stream) -> Result<(), ClientError> {
+/// Returns the version of the daemon.
+fn say_hello(mut stream: &Stream) -> Result<String, ClientError> {
     let hello = encode_line(&ClientMessage {
         id: HELLO_ID,
         request: Request::Hello {
@@ -71,7 +73,7 @@ fn say_hello(mut stream: &Stream) -> Result<(), ClientError> {
     let _ = stream.write_all(&hello);
     match read_line(&mut BufReader::new(stream)) {
         Ok(Some(ServerMessage::Response { outcome, .. })) => match outcome {
-            Outcome::Ok(Response::Welcome { .. }) => Ok(()),
+            Outcome::Ok(Response::Welcome { daemon_version, .. }) => Ok(daemon_version),
             Outcome::Ok(_) => Err(ClientError::UnexpectedReply),
             Outcome::Error(error) => Err(ClientError::Refused(error)),
         },
@@ -96,7 +98,7 @@ impl Client {
             .to_fs_name::<GenericFilePath>()
             .and_then(Stream::connect)
             .map_err(ClientError::Unreachable)?;
-        say_hello(&stream)?;
+        let daemon_version = say_hello(&stream)?;
         let connection = Arc::new(Connection {
             stream,
             last_id: Mutex::new(HELLO_ID),
@@ -113,7 +115,17 @@ impl Client {
                 lock(&reader.waiting).take();
             })
             .map_err(ClientError::Unreachable)?;
-        Ok((Self { connection }, Events(events)))
+        let client = Self {
+            connection,
+            daemon_version,
+        };
+        Ok((client, Events(events)))
+    }
+
+    /// The release that the daemon belongs to, such as "0.1.0". An update of the app can leave an
+    /// older one running.
+    pub fn daemon_version(&self) -> &str {
+        &self.daemon_version
     }
 
     /// Sends a request and waits for its reply.

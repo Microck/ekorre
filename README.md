@@ -36,16 +36,21 @@ ekorre runs no servers and sells no proxy plans. you bring your own HTTP, HTTPS,
 3. **connect.** every app on the machine goes through a local TUN tunnel to that exit, while the firewall blocks direct traffic if the proxy dies.
 
 <p align="center">
-  <img src=".github/assets/app-paste.png" width="260" alt="ekorre paste a list screen with default protocol picker and ambiguous line resolver">
+  <img src=".github/assets/app-paste.png" width="260" alt="ekorre paste a list screen with a country picker, a default protocol, and a question about an unclear line">
   <img src=".github/assets/app-countries.png" width="260" alt="ekorre switch country screen listing recent and available exit countries">
-  <img src=".github/assets/extension-popup.png" width="260" alt="ekorre browser extension popup connected to germany through the desktop app">
+  <img src=".github/assets/app-proxy.png" width="260" alt="ekorre proxy page with its check results and a connect to sweden button">
 </p>
 
 ## browser extension
 
+<p align="center">
+  <img src=".github/assets/extension-connected.png" width="260" alt="ekorre browser extension connected to germany through the desktop app, for this browser only">
+  <img src=".github/assets/extension-countries.png" width="260" alt="ekorre browser extension listing the countries of the desktop app">
+</p>
+
 when paired with the desktop app, the extension can use a different country than the rest of the machine and never sees your proxy passwords. it also works standalone with its own proxy list, where passwords are stored unencrypted in your browser profile.
 
-there is no store listing yet. download `ekorre-extension-0.1.0-chromium-unpacked.zip` (load unpacked in developer mode) or `ekorre-extension-0.1.0-firefox.zip` (temporary add-on in `about:debugging`, cleared on restart) from the [latest release](https://github.com/Microck/ekorre/releases/latest), then run `ekorre-nmh install` to pair with the desktop service ([extension guide](https://ekorre.micr.dev/docs/guides/browser-extension/)).
+there is no store listing yet. download `ekorre-extension-*-chromium-unpacked.zip` (load unpacked in developer mode) or `ekorre-extension-*-firefox.zip` (temporary add-on in `about:debugging`, cleared on restart) from the [latest release](https://github.com/Microck/ekorre/releases/latest), then run `ekorre-nmh install` to pair with the desktop service ([extension guide](https://ekorre.micr.dev/docs/guides/browser-extension/)).
 
 ## install
 
@@ -54,7 +59,7 @@ download from [releases](https://github.com/Microck/ekorre/releases/latest) and 
 | platform | packages |
 | --- | --- |
 | linux (`amd64`, `arm64`) | `.deb` (depends on `nftables`, includes systemd units) or `.tar.xz` |
-| macos 12+ (`arm64`, `x64`) | `.dmg` (signed and notarized; use this instead of the unsigned `.tar.gz`) |
+| macos 12+ (`arm64`, `x64`) | `.dmg` or `.tar.gz` (signed and notarized) |
 | windows 10/11 (`x64`, `arm64`) | `-Setup.exe` or `-portable.zip` (unsigned, so SmartScreen may warn) |
 
 - **linux.** the `.deb` does not enable the service or authorize your user. after installing, run:
@@ -62,7 +67,7 @@ download from [releases](https://github.com/Microck/ekorre/releases/latest) and 
   sudo systemctl enable --now ekorre-boot-block.service ekorred.service
   sudo ekorred authorize "$USER"
   ```
-- **macos.** install the app from the `.dmg`, then set up the `launchd` daemon manually following the [packaging and services guide](https://ekorre.micr.dev/docs/guides/packaging-and-services/).
+- **macos.** drag the app from the `.dmg` to applications, open it, and click **set up ekorre**. macos asks for your password once. to uninstall, remove the service under settings, background service before you trash the app.
 - **windows.** `-Setup.exe` installs and starts the `Ekorre` service and authorizes the installing user. for `-portable.zip`, run `install-service.ps1` from an elevated PowerShell prompt.
 
 enabling `ekorred` over SSH can lock you out because it rewrites firewall rules, routes, and DNS. stopping the daemon while connected leaves traffic blocked on purpose, so run `ekorred reset-network` (as root or administrator) when removing it.
@@ -86,13 +91,13 @@ most commands accept `--json` for machine-readable output. see the [cli referenc
 - **not anonymous.** your proxy provider sees every destination you reach and knows who pays the bill.
 - **ports and UDP.** many residential plans only open ports 80 and 443. UDP needs a SOCKS5 proxy with UDP ASSOCIATE support; on other proxies ekorre rejects UDP so browsers fall back to TCP.
 - **metered bandwidth.** whole-device routing sends OS updates and background sync through the proxy, which burns metered gigabytes. set a monthly cap before connecting, or use the browser extension for light browsing.
-- **boot and VMs.** macos has no protection between boot and `ekorred` starting. WSL2 and Hyper-V guests are blocked only on windows 11 22H2+, and Windows Sandbox bypasses the block.
+- **boot and VMs.** macos has no protection between boot and `ekorred` starting. WSL2 is blocked only on windows 11 22H2+. other Hyper-V machines and Windows Sandbox bypass the block.
 
 see the [threat model](https://ekorre.micr.dev/docs/concepts/threat-model/) for full firewall boundaries and password storage details.
 
 ## status
 
-0.1.0 is the first release. it is tested on linux, macos (arm64 VM), and windows 11 (arm64 VM). Decodo is tested with a live account; the Oxylabs, Bright Data, IPRoyal, and Webshare presets come from vendor docs only.
+ekorre is new. it is tested on linux, macos (arm64 VM), and windows 11 (arm64 VM). Decodo is tested with a live account; the Oxylabs, Bright Data, IPRoyal, and Webshare presets come from vendor docs only.
 
 ## build from source
 

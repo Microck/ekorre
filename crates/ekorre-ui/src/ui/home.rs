@@ -15,6 +15,7 @@ use crate::{
     map::{MAP_SIZE, has_pin},
     model::{Confirm, Page, State},
     service::{Snapshot, Task},
+    setup::Change,
     status::{
         CAP_WARNING, cap_warning, closed_ports, cost, disputed_country, exit_country, month_usage,
         refused_ports,
@@ -32,20 +33,19 @@ const DISC_Y: f32 = PIN_Y - 58.0;
 /// The room on the right of the panel for the button that opens the details.
 const CHEVRON_ROOM: f32 = 32.0;
 
-pub fn view(s: &State, root: El) -> El {
+pub fn view(s: &State, root: El, controls: f32) -> El {
     let banner = s.banner();
-    root.child(header(s, &banner))
+    root.child(header(s, &banner, controls))
         .children(top_notice(s, &banner))
         .child(canvas(s, &banner))
 }
 
-fn header(s: &State, banner: &Banner) -> El {
+fn header(s: &State, banner: &Banner, controls: f32) -> El {
     let t = theme();
     let link = |key, label, image, page: Page| {
         icon_button(key, label, image).on_press(move |s: &mut State, tx: &mut Tx| s.open(page, tx))
     };
-    bar()
-        .pl(t.space.s3)
+    bar(t.space.s3, controls)
         .gap(t.space.s2)
         .child(squirrel(s, banner, 32.0).key("logo"))
         .child(
@@ -87,9 +87,31 @@ fn top_notice(s: &State, banner: &Banner) -> Option<El> {
     if let Err(reason) = &online.inventory {
         return Some(strip(&ALERT, t.danger_indicator, &unread(reason)).role("alert"));
     }
+    if s.has_update() {
+        return Some(update(s));
+    }
     let warnings = warnings(online, banner);
     let first = warnings.first()?;
     Some(strip(&ALERT, t.warning_indicator, first).role("status"))
+}
+
+/// The app is newer than the service it talks to. Nothing is wrong yet, so the user picks the moment.
+fn update(s: &State) -> El {
+    let t = theme();
+    let (text, label) = if s.is_setting_up() {
+        ("Enter your password in the window from macOS.", "Updating")
+    } else {
+        (
+            "Finish updating Ekorre. Your internet pauses for a few seconds.",
+            "Update",
+        )
+    };
+    strip(&ALERT, t.warning_indicator, text)
+        .items_center()
+        .child(
+            button("update-service", label, Kind::Primary, !s.is_setting_up())
+                .on_press(|s: &mut State, _: &mut Tx| s.set_up(Change::Install)),
+        )
 }
 
 /// What will not work, before and during a connection. The most important one comes first.
@@ -371,10 +393,6 @@ fn status(s: &State, banner: &Banner) -> El {
                 .selectable(true),
         );
     }
-    // The address and the green label say it, so the sentence is with the details.
-    if banner.look == Look::Connected {
-        return view;
-    }
     if banner.look == Look::ProxyBypass {
         return view.child(
             paragraph(banner.lines.join(" "), t.label, t.warning_text)
@@ -389,8 +407,14 @@ fn status(s: &State, banner: &Banner) -> El {
     let first = lines.next();
     let mut rest: Vec<String> = lines.collect();
     // A list that the daemon did not give can still hold proxies.
-    if banner.main == Action::AddProxies && s.inventory().is_some() {
-        rest.push("Add a proxy to pick a country.".to_owned());
+    if banner.main == Action::AddProxies
+        && let Some(inventory) = s.inventory()
+    {
+        rest.push(if inventory.sources.is_empty() {
+            "Add a proxy to pick a country.".to_owned()
+        } else {
+            "Your proxies have no country yet. Set one to connect.".to_owned()
+        });
     }
     view.children(first.map(|first| {
         let color = if is_strong { t.text } else { t.text_secondary };
@@ -472,11 +496,8 @@ fn details(s: &State, online: &Snapshot, banner: &Banner, connection: &Connectio
         .gap(t.space.s3)
         .pt(t.space.s3)
         .child(el().w_full().h(t.border).fill(t.separator).a11y_hidden());
-    if banner.look == Look::Connected {
-        view = view.child(paragraph(banner.lines.join(" "), t.label, t.text_secondary));
-    }
     // The strip below the header has room for one.
-    let is_strip_taken = s.notice.is_some() || online.inventory.is_err();
+    let is_strip_taken = s.notice.is_some() || online.inventory.is_err() || s.has_update();
     let others = warnings(online, banner)
         .into_iter()
         .skip(usize::from(!is_strip_taken));
@@ -613,6 +634,7 @@ fn buttons(s: &State, banner: &Banner) -> Vec<El> {
             let round = t.radius.control;
             let reconnect = button_frame("reconnect", "Reconnect", Kind::Secondary, !is_waiting)
                 .w(44.0)
+                .help("Reconnect")
                 .on_press(move |s: &mut State, tx: &mut Tx| s.connect(country, tx))
                 .child(
                     icon(&REFRESH, t.size.icon)
@@ -640,11 +662,17 @@ fn buttons(s: &State, banner: &Banner) -> Vec<El> {
                 Kind::Connect
             }
             Action::Disconnect | Action::Cancel => Kind::Danger,
-            Action::AddProxies => Kind::Primary,
+            Action::AddProxies | Action::SetUp | Action::Repair | Action::Allow => Kind::Primary,
             _ => Kind::Secondary,
         };
         let is_enabled = banner.main_enabled && !is_waiting;
-        button(key, action.label(), kind, is_enabled)
+        let has_proxies = s.inventory().is_some_and(|known| !known.sources.is_empty());
+        let label = match action {
+            // They have no country, or the button would say "Connect".
+            Action::AddProxies if has_proxies => "Set country",
+            action => action.label(),
+        };
+        button(key, label, kind, is_enabled)
             .on_press(move |s: &mut State, tx: &mut Tx| s.act(action, tx))
     };
     let main = press("main-action", banner.main).grow(1.0);

@@ -79,7 +79,7 @@ pub fn list(s: &State) -> El {
 
 fn places(source: &SourceView) -> String {
     match &source.countries[..] {
-        [] => "country unknown".to_owned(),
+        [] => "country not set".to_owned(),
         [only] => only.name().to_owned(),
         many => format!("{} countries", many.len()),
     }
@@ -118,7 +118,7 @@ pub fn detail(s: &State, id: SourceId) -> El {
         let value = match (source.country_override, source.countries.first()) {
             (Some(country), _) => country.name().to_owned(),
             (None, Some(country)) => format!("{}, observed", country.name()),
-            (None, None) => "Unknown".to_owned(),
+            (None, None) => "Not set".to_owned(),
         };
         children.push(group(
             "country",
@@ -129,6 +129,21 @@ pub fn detail(s: &State, id: SourceId) -> El {
             )],
         ));
     }
+
+    // An account can have several countries. The one in use is the most useful one.
+    let in_use = s.chosen.filter(|chosen| source.countries.contains(chosen));
+    let place = in_use.or(source.countries.first().copied());
+    let connected = s.online().and_then(|online| online.status.state.country());
+    // A check that finds the country does not connect, so the way to do that is here too.
+    children.extend(
+        place
+            .filter(|place| connected != Some(*place))
+            .map(|place| {
+                let label = format!("Connect to {}", place.name());
+                button("connect", &label, Kind::Connect, !s.is_waiting())
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.connect(place, tx))
+            }),
+    );
 
     children.push(section("Check"));
     let mut check = block("check");
@@ -162,13 +177,8 @@ pub fn detail(s: &State, id: SourceId) -> El {
             );
         }
     }
-    // An account needs a country to check. The one in use is the most useful one.
-    let in_use = s.chosen.filter(|chosen| source.countries.contains(chosen));
-    let country = if source.is_account {
-        in_use.or(source.countries.first().copied())
-    } else {
-        None
-    };
+    // Only an account needs a country to check.
+    let country = place.filter(|_| source.is_account);
     let label = match (is_checking, country) {
         (true, _) => "Checking".to_owned(),
         (false, Some(country)) => format!("Check {}", country.name()),
@@ -232,20 +242,20 @@ pub fn paste(s: &State) -> El {
         block("list").child(input).child(hint(
             "host:port, host:port:user:password, user:password@host:port, or socks5://host:port",
         )),
-        section("Default protocol"),
-        segments("scheme", "Default protocol", &names, chosen, |s, index| {
-            s.import.scheme = SCHEMES[index];
-            s.import.refresh();
-        }),
         group(
             "country",
             [link_row(
                 "open-pick",
                 "Country",
-                form.country.map_or("Auto-detect", |c| c.name()),
+                form.country.map_or("Choose a country", |c| c.name()),
             )
             .on_press(|s: &mut State, tx: &mut Tx| s.open(Page::Pick(Pick::Paste), tx))],
         ),
+        section("Default protocol"),
+        segments("scheme", "Default protocol", &names, chosen, |s, index| {
+            s.import.scheme = SCHEMES[index];
+            s.import.refresh();
+        }),
     ];
 
     let (rows, hidden) = form.preview();

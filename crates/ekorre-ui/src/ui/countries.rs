@@ -5,7 +5,7 @@ use rune::{El, Tx, col, el, icon, row, text};
 
 use super::{
     Kind, arrow, block, body, button, group, hint, inset_ring, link_row, paragraph, pressable,
-    radio_mark, remark, ring, search, section,
+    radio_mark, remark, ring, search, section, with_footer,
 };
 use crate::{
     import::{proxies, scheme_name},
@@ -392,7 +392,7 @@ pub fn picker(s: &State, pick: Pick) -> El {
             Some("Auto-detect from exit IP"),
             "Overrides the detected country.",
         ),
-        Pick::Paste => (Some("Auto-detect"), "Applied to every proxy in this list."),
+        Pick::Paste => (Some("Not set"), "Applied to every proxy in this list."),
         Pick::Account => (None, "Select the countries included in your plan."),
         Pick::AutoConnect => (None, "Countries with at least one proxy."),
     };
@@ -438,7 +438,13 @@ pub fn picker(s: &State, pick: Pick) -> El {
             .children(mark)
     };
 
-    let mut children = vec![hint(about)];
+    // The search hides most of the list, so the choices so far are above it.
+    let chosen: Vec<&str> = s.account.countries.iter().map(|c| c.name()).collect();
+    let mut children = vec![if is_multiple && !chosen.is_empty() {
+        hint(format!("Chosen: {}", chosen.join(", ")))
+    } else {
+        hint(about)
+    }];
     if let Some(none) = none
         && s.search.text.trim().is_empty()
     {
@@ -461,5 +467,14 @@ pub fn picker(s: &State, pick: Pick) -> El {
     } else {
         group("choices", found)
     });
-    searchable(s, body(children))
+    let page = searchable(s, body(children));
+    if !is_multiple {
+        return page;
+    }
+    // One choice closes the page. After several, the user has to say when they are done. A name in
+    // the search is not a choice yet, so the button waits for one.
+    let has_choice = !s.account.countries.is_empty();
+    let done = button("picked", "Done", Kind::Primary, has_choice)
+        .on_press(|s: &mut State, tx: &mut Tx| s.back(tx));
+    with_footer(page, col().child(done))
 }
