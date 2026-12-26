@@ -452,9 +452,16 @@ mod linux {
         /// As when an administrator restarts `nftables.service`.
         fn lost_rules(&self) -> Result {
             run("nft", &["flush", "ruleset"])?;
+            let flushed = Instant::now();
             self.state("the daemon notices", |status| {
                 matches!(status.state, TunnelState::Connecting { .. })
             })?;
+            // Nothing is blocked until then. The watcher needs a moment, and its fallback 10 seconds.
+            let open = flushed.elapsed();
+            ensure(
+                open < Duration::from_secs(2),
+                format!("the daemon noticed the lost rules only after {open:?}"),
+            )?;
             self.connected()?;
             refused("TCP from the network card", || {
                 from_the_card(at(SITE, 80), None)
