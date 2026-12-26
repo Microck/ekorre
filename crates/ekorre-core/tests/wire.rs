@@ -81,7 +81,7 @@ fn every_message_between_clients_and_the_daemon_round_trips() {
     assert_round_trip::<ClientMessage>(&client);
     assert_round_trip::<ServerMessage>(&server);
     // One for each variant, so that a new variant without a fixture fails here.
-    assert_eq!(values_at(&client, "/request/type").len(), 22, "requests");
+    assert_eq!(values_at(&client, "/request/type").len(), 23, "requests");
     assert_eq!(
         values_at(&server, "/outcome/ok/type").len(),
         14,

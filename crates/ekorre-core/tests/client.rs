@@ -232,6 +232,12 @@ fn each_method_takes_only_the_reply_to_its_own_request() {
                 Request::Subscribe => client.subscribe(),
                 Request::GetStatus => client.status().map(drop),
                 Request::Connect { country } => client.connect_to(country),
+                Request::ChangeSession {
+                    source,
+                    country,
+                    mode,
+                    minutes,
+                } => client.change_session(source, country, mode, minutes),
                 Request::Disconnect => client.disconnect(),
                 Request::SignInToNetwork { minutes } => client.sign_in_to_network(minutes),
                 Request::ListCountries => client.list_countries().map(drop),

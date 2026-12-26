@@ -701,6 +701,8 @@ pub enum Request {
     CloseLease { lease: Uuid },
     /// Asks GitHub for the newest release, through the proxy of the tunnel. Refused unless connected.
     CheckForUpdate,
+    /// Reconnect only the active source in the same country, with a new session token.
+    ChangeSession { source: SourceId, country: CountryCode, mode: SessionMode, minutes: Option<u16> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -740,7 +742,8 @@ pub enum Event {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Status { pub state: TunnelState, pub protection: Protection }
+pub struct Status { pub state: TunnelState, pub protection: Protection, pub session: Option<IpSession> }
+pub struct IpSession { pub mode: SessionMode, pub minutes: Option<u16>, pub limits: Option<[u16; 2]> }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CountryEntry {
@@ -1509,3 +1512,9 @@ Tests must never use the live socket, state directory or host firewall. `ekorred
 | Finish remaining macOS and Windows checks | Core daemon networking ran on macOS 27.2.1 and Windows 11 26H2 ARM64 VMs; only sleep on physical machines still needs testing |
 | 72-hour run with repeated exit checks | Finds leaks after sleep and network changes |
 | Mozilla's answer on data consent | Section 8 |
+
+### Connection session controls
+
+A session choice lasts through retries for the active source and country. Disconnecting or switching country ends it. New IP starts another session with the same settings. The provider can return the same address. No action edits the saved login. For recognized Decodo lines, an explicit choice moves the connection to the preset gateway on port 7000 so that a fixed session port cannot override it.
+
+Duration limits in minutes follow [Decodo](https://help.decodo.com/docs/residential-proxy-advanced-parameters) (1 to 1440), [Oxylabs](https://developers.oxylabs.io/products/proxies/residential-proxies/session-control) (10 to 1440) and [IPRoyal](https://docs.iproyal.com/proxies/residential/proxy/rotation) (1 to 10080). Other templates with a session token use their own duration.

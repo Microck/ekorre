@@ -320,6 +320,9 @@ fn panel(s: &State, banner: &Banner) -> El {
     }
     let connected = s.online().zip(banner.connection.as_ref());
     if let Some((online, connection)) = connected {
+        if let Some(options) = online.status.session {
+            scroll = scroll.child(session_controls(s, options));
+        }
         let details = details(s, online, banner, connection);
         scroll = scroll.child(
             col()
@@ -775,4 +778,121 @@ fn switch_country() -> El {
                 .center()
                 .child(arrow().color(t.text_secondary)),
         )
+}
+
+fn session_controls(s: &State, options: ekorre_core::IpSession) -> El {
+    use ekorre_core::SessionMode;
+    let sticky = options.mode == SessionMode::Sticky;
+    let label = match options.minutes {
+        Some(n) if n % 60 == 0 => format!("Sticky · {} h", n / 60),
+        Some(n) => format!("Sticky · {n} min"),
+        None if sticky => "Sticky IP".to_owned(),
+        None => "Rotate IP".to_owned(),
+    };
+    row()
+        .w_full()
+        .gap(theme().space.s2)
+        .mt(theme().space.s2)
+        .child(
+            button("open-session", &label, Kind::Secondary, !s.is_waiting())
+                .grow(1.0)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(ekorre_core::TunnelState::Connected {
+                        source, country, ..
+                    }) = s.online().map(|o| &o.status.state)
+                    {
+                        let page = Page::Session(*source, *country);
+                        s.sticky = sticky;
+                        s.session_minutes =
+                            rune::TextEdit::new(options.minutes.unwrap_or(10).to_string());
+                        s.open(page, tx);
+                    }
+                }),
+        )
+        .child(
+            button("new-ip", "New IP", Kind::Secondary, !s.is_waiting())
+                .on_press(move |s: &mut State| s.change_session(options.mode, options.minutes)),
+        )
+}
+
+pub fn session(s: &State, id: SourceId, country: CountryCode) -> El {
+    use super::{FieldSpec, body, field, section, segments, with_footer};
+    use ekorre_core::{SessionMode, TunnelState};
+    let options = s.online().and_then(|online| match online.status.state {
+        TunnelState::Connected {
+            source,
+            country: place,
+            ..
+        } if (source, place) == (id, country) => online.status.session,
+        _ => None,
+    });
+    let Some(options) = options else {
+        return body([hint(
+            "The connection changed. Go back to choose an IP mode.",
+        )]);
+    };
+    let mut parts = vec![
+        segments(
+            "ip-mode",
+            "Exit IP mode",
+            &["Rotate IP", "Sticky IP"],
+            Some(usize::from(s.sticky)),
+            |s, i| s.sticky = i == 1,
+        ),
+        hint(if s.sticky {
+            "Keep the same session until you disconnect or switch countries. The provider may change your IP sooner."
+        } else {
+            "Let the provider rotate your IP between connections."
+        }),
+    ];
+    let mut minutes = None;
+    let mut valid = true;
+    if let (true, Some([min, max])) = (s.sticky, options.limits) {
+        const TIMES: [u16; 4] = [10, 30, 60, 1440];
+        minutes = s
+            .session_minutes
+            .text
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|n| (min..=max).contains(n));
+        valid = minutes.is_some();
+        parts.push(section("Session duration"));
+        parts.push(segments(
+            "duration",
+            "Session duration",
+            &["10m", "30m", "1h", "24h"],
+            TIMES.iter().position(|&n| Some(n) == minutes),
+            |s, i| s.session_minutes = rune::TextEdit::new(TIMES[i].to_string()),
+        ));
+        let error = format!("Enter {min} to {max} minutes.");
+        parts.push(field(
+            FieldSpec {
+                key: "custom-duration",
+                label: "Custom duration (minutes)",
+                placeholder: "Minutes",
+                error: (!valid).then_some(error.as_str()),
+            },
+            &s.session_minutes,
+            |s| &mut s.session_minutes,
+        ));
+    }
+    parts.push(hint(
+        "Applying starts a new session in the same country. A different IP is not guaranteed.",
+    ));
+    let mode = if s.sticky {
+        SessionMode::Sticky
+    } else {
+        SessionMode::Rotating
+    };
+    with_footer(
+        body(parts),
+        button(
+            "apply-session",
+            "Apply and reconnect",
+            Kind::Primary,
+            valid && !s.is_waiting(),
+        )
+        .on_press(move |s: &mut State| s.change_session(mode, minutes)),
+    )
 }

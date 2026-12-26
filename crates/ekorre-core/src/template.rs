@@ -1,4 +1,4 @@
-//! Provider formats are data. Nothing in this module knows a provider by name.
+//! Provider templates and the session controls their gateways support.
 
 use std::{collections::BTreeMap, iter, str::FromStr, sync::LazyLock};
 
@@ -623,4 +623,102 @@ pub fn documented_ports_notice(provider: &str, ports: &[u16]) -> Option<String> 
     Some(format!(
         "{provider} opens only {list} by default. Mail and some apps may not work."
     ))
+}
+
+/// Only present for a connected gateway with both rotating and sticky forms.
+/// Limits are inclusive, in minutes. No limits means the provider chooses the duration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpSession {
+    pub mode: SessionMode,
+    pub minutes: Option<u16>,
+    pub limits: Option<[u16; 2]>,
+}
+
+impl crate::ProxySource {
+    /// Build a temporary account for this connection. A sticky port can keep the old
+    /// address despite a new token, so explicit controls use the preset's gateway.
+    pub fn session_account(&self, country: CountryCode) -> Option<(AccountSpec, IpSession)> {
+        let (spec, duration) = match self {
+            Self::Account(account) => {
+                let spec = &account.spec;
+                if !spec.template.sticky.as_ref()?.uses(Placeholder::Session) {
+                    return None;
+                }
+                (spec.clone(), None)
+            }
+            Self::Static(p) => {
+                let line = ProviderLine::read(p.scheme, &p.host, p.port, p.username.as_deref())?;
+                let value = |key| line.others.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+                let sticky = p.port > 10000 || value("session").is_some();
+                let duration = value("sessionduration").map_or(Some(10), |s| s.parse().ok())?;
+                if !(1..=1440).contains(&duration) {
+                    return None;
+                }
+                (
+                    AccountSpec {
+                        template: line.template.clone(),
+                        scheme: p.scheme,
+                        username: line.name.to_owned(),
+                        port: None,
+                        countries: vec![country],
+                        session: if sticky {
+                            SessionMode::Sticky
+                        } else {
+                            SessionMode::Rotating
+                        },
+                    },
+                    Some(duration),
+                )
+            }
+        };
+        // Match the complete stored template. A custom gateway may use a preset's ID.
+        let limits = PRESETS
+            .iter()
+            .find(|preset| **preset == spec.template)
+            .and_then(|preset| match preset.id.as_str() {
+                "decodo-residential" => Some([1, 1440]),
+                "oxylabs-residential" => Some([10, 1440]),
+                "iproyal-residential" => Some([1, 10080]),
+                _ => None,
+            });
+        let mode = spec.session;
+        let minutes = limits
+            .filter(|_| mode == SessionMode::Sticky)
+            .map(|[_, max]| duration.unwrap_or(max));
+        Some((
+            spec,
+            IpSession {
+                mode,
+                minutes,
+                limits,
+            },
+        ))
+    }
+
+    pub fn with_session(
+        &self,
+        country: CountryCode,
+        mode: SessionMode,
+        minutes: Option<u16>,
+    ) -> Option<Self> {
+        let (mut spec, options) = self.session_account(country)?;
+        spec.session = mode;
+        match (mode, options.limits, minutes) {
+            (SessionMode::Rotating, _, None) | (SessionMode::Sticky, None, None) => {}
+            (SessionMode::Sticky, Some([min, max]), Some(n)) if (min..=max).contains(&n) => {
+                let form = spec.template.sticky.as_mut()?;
+                match spec.template.id.as_str() {
+                    "iproyal-residential" => {
+                        form.password = format!("{}{n}m", form.password.strip_suffix("7d")?)
+                    }
+                    _ => form.username = format!("{}{n}", form.username.strip_suffix("1440")?),
+                }
+            }
+            _ => return None,
+        }
+        Some(Self::Account(crate::ProviderAccount {
+            id: self.id(),
+            spec,
+        }))
+    }
 }

@@ -59,6 +59,7 @@ pub enum Daemon {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    Session(SourceId, CountryCode),
     Countries,
     Proxies,
     Proxy(SourceId),
@@ -209,6 +210,8 @@ pub struct State {
     /// The clock that countdowns and "5 min ago" read.
     pub now: UnixMillis,
     pub search: TextEdit,
+    pub sticky: bool,
+    pub session_minutes: TextEdit,
     pub import: ImportForm,
     pub account: AccountForm,
     pub account_error: Option<String>,
@@ -269,6 +272,8 @@ impl State {
             prefs_file: prefs.path().map(Path::to_owned),
             now: SystemTime::now().into(),
             search: TextEdit::default(),
+            sticky: false,
+            session_minutes: TextEdit::default(),
             import: ImportForm::default(),
             account: AccountForm::default(),
             account_error: None,
@@ -767,6 +772,25 @@ impl State {
         self.ask(task, |client| request(client).map(|()| Reply::Done));
     }
 
+    pub fn change_session(&mut self, mode: ekorre_core::SessionMode, minutes: Option<u16>) {
+        let Some(status) = self.online().map(|online| &online.status) else {
+            return;
+        };
+        let TunnelState::Connected {
+            source, country, ..
+        } = status.state
+        else {
+            return;
+        };
+        if self.is_waiting() || status.session.is_none() {
+            return;
+        }
+        self.leave_for(vec![]);
+        self.tell_daemon(Task::Connect, move |client| {
+            client.change_session(source, country, mode, minutes)
+        });
+    }
+
     pub fn act(&mut self, action: Action, tx: &mut Tx) {
         if tx.by_keys() {
             tx.instant();
@@ -863,6 +887,7 @@ impl State {
         self.confirm = None;
         self.search.clear();
         let trigger = match self.pages.pop() {
+            Some(Page::Session(..)) => "open-session".to_owned(),
             Some(Page::Countries) => "open-countries".to_owned(),
             Some(Page::Proxies) => "open-proxies".to_owned(),
             Some(Page::Settings) => "open-settings".to_owned(),

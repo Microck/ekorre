@@ -591,3 +591,20 @@ fn the_window_buttons_fit_in_the_smallest_header() {
         );
     }
 }
+
+#[test]
+fn session_controls_follow_the_current_connection() {
+    let mut window = open("connected-sticky", NARROW);
+    scroll_and_click(&mut window, "open-session");
+    assert!(is_checked(&window, "duration-1"));
+    window.click("duration-3");
+    assert_eq!(window.state.session_minutes.text, "1440");
+    window.click("ip-mode-0");
+    assert!(!words(&window).contains("Session duration"));
+    window.click("ip-mode-1");
+    window.update(|s, _| s.session_minutes = rune::TextEdit::new("1441"));
+    window.frame(0.);
+    assert!(words(&window).contains("Enter 1 to 1440 minutes"));
+    status(&mut window, idle(false));
+    assert!(words(&window).contains("connection changed"));
+}

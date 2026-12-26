@@ -166,6 +166,16 @@ impl Client {
         ask!(self, Request::Connect { country }, Response::Done => ())
     }
 
+    pub fn change_session(
+        &self,
+        source: SourceId,
+        country: CountryCode,
+        mode: crate::SessionMode,
+        minutes: Option<u16>,
+    ) -> Result<(), ClientError> {
+        ask!(self, Request::ChangeSession {source,country,mode,minutes}, Response::Done => ())
+    }
+
     pub fn disconnect(&self) -> Result<(), ClientError> {
         ask!(self, Request::Disconnect, Response::Done => ())
     }

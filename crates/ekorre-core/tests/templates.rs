@@ -397,3 +397,48 @@ fn a_pasted_login_asks_for_the_country_or_stays_as_it_is() {
         assert_eq!(login, case.username.unwrap_or_default(), "{name}");
     }
 }
+
+#[test]
+fn explicit_session_choices_use_the_gateway_without_rewriting_pasted_lines() {
+    use ekorre_core::ProxySource;
+    let country = "IL".parse().unwrap();
+    for port in 10001..=10010 {
+        let proxy = ProxySource::Static(StaticProxy {
+            id: SourceId::random(),
+            scheme: Scheme::Http,
+            host: "gate.decodo.com".into(),
+            port,
+            username: Some("alice".into()),
+            country: Some(country),
+        });
+        assert_eq!(proxy.session_account(country).unwrap().1.minutes, Some(10));
+        for n in [0, 1441] {
+            assert!(
+                proxy
+                    .with_session(country, SessionMode::Sticky, Some(n))
+                    .is_none()
+            );
+        }
+        for minutes in [None, Some(1), Some(17), Some(1440)] {
+            let mode = if minutes.is_some() {
+                SessionMode::Sticky
+            } else {
+                SessionMode::Rotating
+            };
+            let Some(ProxySource::Account(a)) = proxy.with_session(country, mode, minutes) else {
+                panic!()
+            };
+            let resolved = a
+                .spec
+                .resolve(country, &"12345678".parse().unwrap(), &Secret::new("pw"))
+                .unwrap();
+            assert_eq!(resolved.port, 7000);
+            let login = resolved.credentials.unwrap();
+            let suffix = minutes
+                .map(|n| format!("-session-12345678-sessionduration-{n}"))
+                .unwrap_or_default();
+            assert_eq!(login.username, format!("user-alice-country-il{suffix}"));
+            assert_eq!(login.password.expose(), "pw");
+        }
+    }
+}

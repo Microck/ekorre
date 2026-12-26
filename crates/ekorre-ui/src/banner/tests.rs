@@ -135,6 +135,7 @@ fn no_pair_of_state_and_protection_claims_more_than_the_protection() {
     for state in every_state() {
         for protection in PROTECTIONS {
             let status = Status {
+                session: None,
                 state: state.clone(),
                 protection,
             };
@@ -193,6 +194,7 @@ fn the_mask_is_off_whenever_nothing_is_protected() {
     for state in every_state() {
         for protection in PROTECTIONS {
             let status = Status {
+                session: None,
                 state: state.clone(),
                 protection,
             };

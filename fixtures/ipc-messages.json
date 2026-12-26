@@ -23,7 +23,8 @@
     {"id": 21, "request": {"type": "import_config", "document": {"config": {"version": 1, "sources": [{"kind": "static", "id": "6f0c9a52-3c1e-4a4e-9a53-0d2a5f1c7b10", "scheme": "socks5", "host": "203.0.113.7", "port": 1080, "username": "alice", "country": "SE"}, {"kind": "account", "id": "0d6e4d7c-52f0-4a0c-8f0e-7c1b9d3e2a44", "template": {"id": "custom", "name": "My provider", "schemes": ["http", "socks5"], "rotating": {"endpoint": "gate.example.com:80", "username": "{username}-{country}", "password": "{password}"}, "sticky": {"endpoint": "gate.example.com:80", "username": "{username}-{country}-{session}", "password": "{password}"}, "documented_ports": [], "docs_url": null}, "scheme": "http", "username": "bob", "port": null, "countries": ["DE", "SE"], "session": "sticky"}], "settings": {"mode": "tunnel", "block_when_disconnected": true, "auto_connect": "SE", "allow_lan": false, "failover": true, "monthly_cap_bytes": 50000000000, "exit_check_url": "https://www.cloudflare.com/cdn-cgi/trace"}}, "secrets": {"6f0c9a52-3c1e-4a4e-9a53-0d2a5f1c7b10": "s3cret"}}}},
     {"id": 22, "request": {"type": "open_lease", "country": "DE"}},
     {"id": 23, "request": {"type": "close_lease", "lease": "0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11"}},
-    {"id": 24, "request": {"type": "check_for_update"}}
+    {"id": 24, "request": {"type": "check_for_update"}},
+    {"id": 25, "request": {"type": "change_session", "source": "0d6e4d7c-52f0-4a0c-8f0e-7c1b9d3e2a44", "country": "SE", "mode": "sticky", "minutes": 30}}
   ],
   "server": [
     {"kind": "response", "id": 1, "outcome": {"ok": {"type": "welcome", "protocol": 1, "daemon_version": "0.1.0"}}},

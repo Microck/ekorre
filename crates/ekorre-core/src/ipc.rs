@@ -117,6 +117,12 @@ pub enum Request {
     },
     /// Asks GitHub for the newest release, through the proxy of the tunnel. Refused unless connected.
     CheckForUpdate,
+    ChangeSession {
+        source: SourceId,
+        country: CountryCode,
+        mode: crate::SessionMode,
+        minutes: Option<u16>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -198,6 +204,8 @@ pub enum Event {
 pub struct Status {
     pub state: TunnelState,
     pub protection: Protection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<crate::IpSession>,
 }
 
 impl Status {
@@ -205,6 +213,7 @@ impl Status {
     pub fn new(state: TunnelState) -> Self {
         Self {
             protection: protection(&state),
+            session: None,
             state,
         }
     }

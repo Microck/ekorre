@@ -57,6 +57,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             header(s, &title(s, page), controls),
             notice(s),
             match page {
+                Page::Session(id, country) => home::session(s, id, country),
                 Page::Countries => countries::list(s),
                 Page::Pick(pick) => countries::picker(s, pick),
                 Page::Proxies => proxies::list(s),
@@ -131,6 +132,7 @@ fn notice_slot(notice: Option<El>) -> El {
 
 fn title(s: &State, page: Page) -> String {
     match page {
+        Page::Session(..) => "IP mode",
         Page::Countries => "Switch country",
         Page::Proxies => "Proxies",
         Page::Proxy(id) => s.source(id).map_or("Proxy", |source| &source.label),

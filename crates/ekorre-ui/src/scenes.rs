@@ -155,6 +155,14 @@ pub const SCENES: &[Scene] = &[
             usage.month.down = 3_800_000_000;
         }
     }),
+    ("connected-sticky", |s| {
+        online(s, connected(s.now, Mode::Tunnel));
+        snapshot(s).status.session = Some(ekorre_core::IpSession {
+            mode: ekorre_core::SessionMode::Sticky,
+            minutes: Some(30),
+            limits: Some([1, 1440]),
+        });
+    }),
     ("connected-disputed", |s| {
         let mut state = connected(s.now, Mode::Tunnel);
         if let TunnelState::Connected { exit: seen, .. } = &mut state {
