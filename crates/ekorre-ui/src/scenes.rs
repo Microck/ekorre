@@ -2,24 +2,26 @@
 //! out.
 //!
 //! `ekorre-ui --snap out.png --scene connected --size 340x600 --at 1` draws one of them, and
-//! `--list-scenes` names them all.
+//! `--list-scenes` names them all. The scenes that start with "story" go through several states, for
+//! `--strip` and `--video`.
 
 use ekorre_core::{
     BlockReason, ByteCount, Check, Config, ConfigExport, ConnectStage, CountryCode, CountryEntry,
     CountryVerdict, ErrorReason, ExitObservation, Mode, PortCheck, ProbeReport, ProxySource,
     Resume, Scheme, Settings, SourceId, SourceView, StaticProxy, TunnelState, UnixMillis,
-    UpstreamFailure, Usage, ipc::Status,
+    UpstreamFailure, Usage,
+    ipc::{Event, Status},
 };
-use rune::{SecretInput, TextEdit};
+use rune::{SecretInput, TextEdit, Tx};
 
 use crate::{
     banner::Problem,
     model::{Confirm, CountryList, Daemon, Notice, Page, Pick, State},
-    service::{Inventory, Snapshot, Task},
+    service::{Inventory, Snapshot, Task, Update},
     setup::{Change, Setup},
 };
 
-type Scene = (&'static str, fn(&mut State));
+pub type Scene = (&'static str, fn(&mut State));
 
 pub const SCENES: &[Scene] = &[
     ("starting", |_| {}),
@@ -378,6 +380,171 @@ pub const SCENES: &[Scene] = &[
     }),
     ("about", |s| sub_page(s, Page::About)),
 ];
+
+/// The time in seconds and what happens then. The daemon says most of it, as it does in the program.
+pub type Story = &'static [(f64, fn(&mut State, &mut Tx))];
+
+/// Kept apart from [`SCENES`], because the tests look at each of those at rest.
+pub const STORIES: &[Scene] = &[
+    ("story-connect", |s| {
+        online(s, idle(false));
+        s.story = &[
+            (0.5, |s, tx| hear(s, tx, stage(ConnectStage::Blocking))),
+            (1.5, |s, tx| {
+                hear(s, tx, stage(ConnectStage::ResolvingGateway));
+            }),
+            (2.5, |s, tx| {
+                hear(s, tx, stage(ConnectStage::StartingTunnel));
+            }),
+            (3.5, |s, tx| hear(s, tx, stage(ConnectStage::CheckingExit))),
+            (4.5, |s, tx| hear(s, tx, connected(s.now, Mode::Tunnel))),
+        ];
+    }),
+    ("story-disconnect", |s| {
+        online(s, connected(s.now, Mode::Tunnel));
+        s.story = &[(0.5, |s, tx| hear(s, tx, idle(false)))];
+    }),
+    ("story-blocked", |s| {
+        online(s, stage(ConnectStage::CheckingExit));
+        s.story = &[(0.5, |s, tx| {
+            hear(s, tx, blocked(Mode::Tunnel, timeout(), None));
+        })];
+    }),
+    ("story-cancel", |s| {
+        online(s, idle(false));
+        s.story = &[
+            (0.5, |s, tx| hear(s, tx, stage(ConnectStage::Blocking))),
+            (0.6, |s, tx| hear(s, tx, idle(false))),
+            (0.7, |s, tx| hear(s, tx, stage(ConnectStage::Blocking))),
+            (0.9, |s, tx| hear(s, tx, connected(s.now, Mode::Tunnel))),
+            (0.98, |s, tx| hear(s, tx, idle(false))),
+        ];
+    }),
+    ("story-switch", |s| {
+        online(s, connected(s.now, Mode::Tunnel));
+        s.story = &[
+            (0.5, |s, tx| {
+                hear(s, tx, in_japan(stage(ConnectStage::Blocking)));
+            }),
+            (1.5, |s, tx| {
+                hear(s, tx, in_japan(connected(s.now, Mode::Tunnel)));
+            }),
+        ];
+    }),
+    ("story-start", |s| {
+        s.story = &[(2.5, |s, tx| {
+            let mut later = State::detached();
+            online(&mut later, idle(false));
+            if let Daemon::Online(snapshot) = later.daemon {
+                s.apply(Update::Online(snapshot), tx);
+            }
+        })];
+    }),
+    ("story-notice", |s| {
+        online(s, idle(false));
+        s.story = &[
+            (0.5, |s, tx| {
+                let refusal = "No proxy is set up for Sweden.".to_owned();
+                s.apply(Update::Reply(Task::Connect, Err(refusal)), tx);
+            }),
+            (1.5, |s, tx| {
+                s.notice = None;
+                tx.animated();
+            }),
+        ];
+    }),
+    ("story-pages", |s| {
+        online(s, idle(false));
+        s.story = &[
+            (0.5, |s, tx| s.open(Page::Settings, tx)),
+            (1.5, |s, tx| s.back(tx)),
+        ];
+    }),
+    ("story-check", |s| {
+        online(s, connected(s.now, Mode::Tunnel));
+        s.details_open = true;
+        s.story = &[(0.5, |s, _| s.probe(id(1), None))];
+    }),
+    // For the video: from the first look at the service to a new country, a block and the end.
+    ("story", |s| {
+        s.story = &[
+            (1.6, |s, tx| {
+                let mut later = State::detached();
+                online(&mut later, idle(false));
+                if let Daemon::Online(snapshot) = later.daemon {
+                    s.apply(Update::Online(snapshot), tx);
+                }
+            }),
+            (2.8, |s, tx| hear(s, tx, stage(ConnectStage::Blocking))),
+            (3.8, |s, tx| {
+                hear(s, tx, stage(ConnectStage::ResolvingGateway));
+            }),
+            (4.6, |s, tx| {
+                hear(s, tx, stage(ConnectStage::StartingTunnel));
+            }),
+            (5.4, |s, tx| hear(s, tx, stage(ConnectStage::CheckingExit))),
+            (6.2, |s, tx| hear(s, tx, connected(s.now, Mode::Tunnel))),
+            (8.0, |s, tx| {
+                hear(s, tx, in_japan(stage(ConnectStage::Blocking)));
+            }),
+            (8.8, |s, tx| {
+                hear(s, tx, in_japan(stage(ConnectStage::StartingTunnel)));
+            }),
+            (9.6, |s, tx| {
+                hear(s, tx, in_japan(connected(s.now, Mode::Tunnel)));
+            }),
+            (11.2, |s, tx| {
+                hear(s, tx, in_japan(stage(ConnectStage::CheckingExit)));
+            }),
+            (12.2, |s, tx| {
+                hear(s, tx, in_japan(blocked(Mode::Tunnel, timeout(), None)));
+            }),
+            (14.0, |s, tx| {
+                hear(s, tx, in_japan(connected(s.now, Mode::Tunnel)))
+            }),
+            (15.4, |s, tx| hear(s, tx, idle(false))),
+        ];
+    }),
+];
+
+/// For the command line.
+pub fn all() -> &'static [Scene] {
+    [SCENES, STORIES].concat().leak()
+}
+
+/// Plays what the story of the scene has for this moment. Returns true when something happened.
+pub fn tell(s: &mut State, seconds: f64, tx: &mut Tx) -> bool {
+    let mut has_changed = false;
+    while let Some(((at, happens), later)) = s.story.split_first() {
+        if *at > seconds {
+            tx.wake_at(*at);
+            break;
+        }
+        s.story = later;
+        happens(s, tx);
+        has_changed = true;
+    }
+    has_changed
+}
+
+fn hear(s: &mut State, tx: &mut Tx, state: TunnelState) {
+    let status = Status::new(state);
+    s.apply(Update::Event(Event::StatusChanged { status }), tx);
+}
+
+fn stage(stage: ConnectStage) -> TunnelState {
+    connecting(Mode::Tunnel, stage)
+}
+
+fn in_japan(mut state: TunnelState) -> TunnelState {
+    match &mut state {
+        TunnelState::Connecting { country: place, .. }
+        | TunnelState::Connected { country: place, .. }
+        | TunnelState::Blocked { country: place, .. } => *place = country("JP"),
+        _ => {}
+    }
+    state
+}
 
 /// Applies the scene with this name to `state`.
 pub fn scene(state: &mut State, name: &str) {

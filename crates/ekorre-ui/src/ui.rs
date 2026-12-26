@@ -1,25 +1,27 @@
 //! The window: a frame around the current page, and the controls that the pages share.
 //!
-//! Every change shows at once. A program that reports on protection must not ease from "blocked" to
-//! "connected". Only the details drawer of the main view moves, and "reduce motion" turns that off.
+//! Words, status colours and buttons change at once. A program that reports on protection must not
+//! ease from "blocked" to "connected". The root sets that rule, and a part that moves lifts it for
+//! itself with `animated_changes`. "Reduce motion" leaves at most a short fade.
 
 mod countries;
 mod home;
 mod proxies;
 mod settings;
+mod squirrel;
 
 use ekorre_core::ProbeReport;
 use rune::{
-    Anim, Color, Cursor, Cx, El, Icon, LiveRegion, ScrollSpec, TextEdit, TextStyle, Tx, col, el,
-    icon, row, text, text_input,
+    Anim, Color, Cursor, Cx, El, Icon, LiveRegion, LoopSpec, ScrollSpec, Spring, TextEdit,
+    TextStyle, Transition, Tx, col, el, icon, row, text, text_input,
 };
 
 use crate::{
-    model::{Page, Pick, State},
+    model::{Page, Pick, State, Travel},
     status::{Outcome, capabilities},
     theme::{
-        ALERT, ButtonColors, CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, CLOSE, EXTERNAL, MINIMIZE, SEARCH,
-        TRASH, theme,
+        ALERT, ButtonColors, CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, CLOSE, EXTERNAL, MINIMIZE,
+        REFRESH, SEARCH, TRASH, theme,
     },
 };
 
@@ -42,18 +44,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.page)
         .instant_changes()
         // Colours do not follow `instant_changes`, and a hover would fade out.
+        .motion(Spring::NONE)
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
     // The buttons of a macOS window lie over the header.
     let mut controls = cx.chrome_insets().leading;
     if controls > 0.0 {
         controls += t.space.s2;
     }
-    match s.page() {
-        None => home::view(s, root, controls),
-        Some(page) => root
-            .child(header(s, &title(s, page), controls))
-            .children(notice(s))
-            .child(match page {
+    let (header, notice, content) = match s.page() {
+        None => home::view(s, controls),
+        Some(page) => (
+            header(s, &title(s, page), controls),
+            notice(s),
+            match page {
                 Page::Countries => countries::list(s),
                 Page::Pick(pick) => countries::picker(s, pick),
                 Page::Proxies => proxies::list(s),
@@ -67,9 +70,63 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 Page::Configuration => settings::configuration(s),
                 Page::Service => settings::service(s),
                 Page::About => settings::about(s),
-            })
-            .on_escape(|s: &mut State, tx| s.back(tx)),
+            },
+        ),
+    };
+    let root = root
+        .child(header)
+        .child(notice_slot(notice))
+        .child(travelling(s, content));
+    if s.page().is_some() {
+        root.on_escape(|s: &mut State, tx| s.back(tx))
+    } else {
+        root
     }
+}
+
+/// Everything below the header. A new page comes from the side that it is on, and the old one goes at
+/// once, so that the two never lie on each other.
+fn travelling(s: &State, content: El) -> El {
+    const WAY: f32 = 16.0;
+
+    let from = match s.travel {
+        Some(Travel::In) => Some(WAY),
+        Some(Travel::Out) => Some(-WAY),
+        None => None,
+    };
+    let enter = from.map_or_else(Transition::none, |x| {
+        Transition::offset(x, 0.0).combined(Transition::opacity())
+    });
+    let speed = from.map_or(Anim::INSTANT, |_| theme().motion.page.into());
+    col()
+        .key(
+            s.page()
+                .map_or_else(|| "home".to_owned(), |page| format!("{page:?}")),
+        )
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .animated_changes()
+        .transition(Transition::asymmetric(enter, Transition::none()))
+        .transition_motion(speed, Anim::INSTANT)
+        .enter_in_instant()
+        // What is on the page comes with it.
+        .child(content.instant_changes().mount_whole())
+}
+
+/// The strip below the header opens and closes like a drawer, and the page follows its edge.
+fn notice_slot(notice: Option<El>) -> El {
+    let motion = &theme().motion;
+    col()
+        .key("notice-slot")
+        .w_full()
+        .animated_changes()
+        .animated_height_auto(notice.is_some(), motion.notice)
+        .children(notice.map(|notice| {
+            notice
+                .transition(Transition::offset(0.0, -8.0).combined(Transition::opacity()))
+                .transition_motion(motion.notice, motion.notice)
+        }))
 }
 
 fn title(s: &State, page: Page) -> String {
@@ -162,6 +219,8 @@ fn icon_button(key: &'static str, label: &'static str, image: &'static Icon) -> 
         .center()
         .radius(t.radius.control)
         .hover_fill(t.header_hover)
+        .press_scale(0.92)
+        .press_motion(t.motion.press, t.motion.press)
         .child(icon(image, t.size.icon).color(t.text).a11y_hidden())
 }
 
@@ -327,7 +386,9 @@ fn button_frame(key: &str, label: &str, kind: Kind, enabled: bool) -> El {
     let frame = frame
         .fill(colors.bg)
         .hover_fill(colors.hover)
-        .press_fill(colors.active);
+        .press_fill(colors.active)
+        .press_scale(0.97)
+        .press_motion(t.motion.press, t.motion.press);
     if kind == Kind::Secondary {
         frame.border(t.border, t.highlight)
     } else {
@@ -398,6 +459,26 @@ fn inset_ring(control: El) -> El {
     control
         .focus_ring(t.focus_width, -t.focus_width, t.focus)
         .focus_ring_radius(t.radius.surface)
+}
+
+/// Turns an icon for as long as its work runs.
+fn turning(icon: El, is_running: bool) -> El {
+    let motion = &theme().motion;
+    if is_running {
+        icon.looping(LoopSpec::rotation(motion.sweep).fps(motion.waiting_rate))
+    } else {
+        icon
+    }
+}
+
+/// The mark in a button while a proxy is checked.
+fn checking(is_running: bool) -> Option<El> {
+    let color = theme().text_disabled;
+    is_running.then(|| {
+        turning(icon(&REFRESH, 16.0), true)
+            .color(color)
+            .a11y_hidden()
+    })
 }
 
 /// The arrow of a row that opens a page.
@@ -526,7 +607,9 @@ fn switch(key: &str, label: &str, about: &[&str], on: bool, enabled: bool) -> El
         .items_start()
         .child(explained(label, about, enabled))
         .child(
-            el().size(40.0, 24.0)
+            row()
+                .size(40.0, 24.0)
+                .items_center()
                 .radius(12.0)
                 .fill(track)
                 .border(t.border, t.edge)
@@ -534,8 +617,8 @@ fn switch(key: &str, label: &str, about: &[&str], on: bool, enabled: bool) -> El
                     el().size(16.0, 16.0)
                         .radius(8.0)
                         .fill(knob)
-                        // From the inside of the border, so the knob is 4 from every edge.
-                        .absolute(if on { 19.0 } else { 3.0 }, 3.0),
+                        // 4 from every edge. The border does not take room.
+                        .ml(if on { 20.0 } else { 4.0 }),
                 )
                 // The track is 4 higher than a line of the name, and the row aligns their tops.
                 .mt(-2.0)

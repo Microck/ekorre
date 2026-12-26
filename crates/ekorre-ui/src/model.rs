@@ -28,7 +28,7 @@ use crate::{
     service::{BrowserCommand, Inventory, Reply, Service, Snapshot, Task, Update, spawn},
     setup::{Change, Outcome, Setup},
     status::{format_thousandths, parse_thousandths},
-    theme::Logo,
+    theme::{Logo, Look, MASK},
     tray::TrayLink,
 };
 
@@ -134,6 +134,22 @@ pub enum Field {
     ExitCheck,
 }
 
+/// Something just happened that the squirrel answers with one short move. It lasts until the next
+/// change or page, so that coming back to the main view does not play it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cue {
+    MaskOn,
+    MaskOff,
+    Blocked,
+}
+
+/// Which way the user went to the page on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Travel {
+    In,
+    Out,
+}
+
 pub struct State {
     pub service: Service,
     pub daemon: Daemon,
@@ -142,6 +158,12 @@ pub struct State {
     pub draws_window_buttons: bool,
     /// The open pages above the main view, the current one last.
     pub pages: Vec<Page>,
+    /// `None` when the page must be there at once, as after a key.
+    pub travel: Option<Travel>,
+    pub cue: Option<Cue>,
+    /// Whether this connection attempt follows a block. The daemon tries again every few seconds, and
+    /// the squirrel must not shake its head each time.
+    is_retrying: bool,
     pub notice: Option<Notice>,
     pub confirm: Option<Confirm>,
     /// The requests that the window waits for. See [`Self::is_waiting`].
@@ -170,7 +192,11 @@ pub struct State {
     pub tray_shown: Option<bool>,
     pub maps: Maps,
     heads: [Image; 2],
+    mask: Image,
     logos: [Image; 2],
+    /// What happens to a scene that moves, and when.
+    #[cfg(any(test, debug_assertions))]
+    pub story: crate::scenes::Story,
 }
 
 impl State {
@@ -192,6 +218,9 @@ impl State {
             setup: Setup::Elsewhere,
             draws_window_buttons: false,
             pages: Vec::new(),
+            travel: None,
+            cue: None,
+            is_retrying: false,
             notice: None,
             confirm: None,
             busy: Vec::new(),
@@ -218,7 +247,10 @@ impl State {
             tray_shown: None,
             maps: Maps::new(waker),
             heads: Logo::ALL.map(|logo| draw(logo.head(), HEAD_SIZE)),
+            mask: draw(MASK, HEAD_SIZE),
             logos: Logo::ALL.map(|logo| draw(logo.svg(), LOGO_SIZE)),
+            #[cfg(any(test, debug_assertions))]
+            story: &[],
         }
     }
 
@@ -234,6 +266,11 @@ impl State {
 
     pub fn head(&self, logo: Logo) -> &Image {
         &self.heads[logo as usize]
+    }
+
+    /// The mask alone, in the same square as the head.
+    pub fn mask(&self) -> &Image {
+        &self.mask
     }
 
     pub fn online(&self) -> Option<&Snapshot> {
@@ -326,8 +363,10 @@ impl State {
     // What the daemon says.
 
     pub fn apply(&mut self, update: Update, tx: &mut Tx) {
-        // A change of protection is news, not an effect. It shows at once.
-        tx.instant();
+        // The window shows a change of protection at once and lets only a few parts move, although
+        // nobody pressed anything.
+        tx.animated();
+        let before = self.banner();
         self.now = SystemTime::now().into();
         match update {
             Update::Online(snapshot) => {
@@ -363,7 +402,29 @@ impl State {
                 }
             }
         }
+        self.give_cue(&before);
         self.refresh_tray();
+    }
+
+    fn give_cue(&mut self, before: &Banner) {
+        let Banner { logo, look, .. } = self.banner();
+        if (logo, look) == (before.logo, before.look) {
+            return;
+        }
+        self.cue = match (before.logo, logo) {
+            _ if look == Look::Blocked && logo == Logo::On => {
+                (!self.is_retrying).then_some(Cue::Blocked)
+            }
+            (Logo::Off, Logo::On) => Some(Cue::MaskOn),
+            // For another connection, the mask only waits above the head.
+            (Logo::On, Logo::Off) if look != Look::Connecting => Some(Cue::MaskOff),
+            _ => None,
+        };
+        self.is_retrying = match look {
+            Look::Blocked => true,
+            Look::Connecting => self.is_retrying,
+            _ => false,
+        };
     }
 
     fn hear(&mut self, event: Event, tx: &mut Tx) {
@@ -424,10 +485,10 @@ impl State {
                 let added = proxies(saved);
                 if saved == rows.len() && has_country {
                     // The main view has "Connect". Adding a proxy does not connect.
-                    self.pages.clear();
+                    self.leave_for(vec![]);
                     self.tell(format!("Added {added}."), tx);
                 } else if saved == rows.len() {
-                    self.pages = vec![Page::Proxies];
+                    self.leave_for(vec![Page::Proxies]);
                     self.tell(format!("Added {added}. Set a country to connect."), tx);
                 } else {
                     self.tell(
@@ -438,11 +499,11 @@ impl State {
             }
             (Task::AddAccount, _) => {
                 self.account.clear();
-                self.pages.clear();
+                self.leave_for(vec![]);
                 self.tell("Account added.".to_owned(), tx);
             }
             (Task::Remove, _) => {
-                self.pages = vec![Page::Proxies];
+                self.leave_for(vec![Page::Proxies]);
                 self.tell("Proxy removed.".to_owned(), tx);
             }
             (Task::SetCountry, _) => {
@@ -480,7 +541,7 @@ impl State {
             (Task::Setup(change), Reply::Setup(Outcome::Done)) => {
                 self.setup.refresh();
                 let news = if *change == Change::Remove {
-                    self.pages.clear();
+                    self.leave_for(vec![]);
                     self.daemon = Daemon::Offline(Problem::NotRunning);
                     "The background service is gone. You can move Ekorre to the Trash now."
                 } else {
@@ -561,7 +622,9 @@ impl State {
     }
 
     pub fn act(&mut self, action: Action, tx: &mut Tx) {
-        tx.instant();
+        if tx.by_keys() {
+            tx.instant();
+        }
         self.notice = None;
         match action {
             Action::Connect(country) | Action::Retry(country) | Action::Reconnect(country) => {
@@ -598,17 +661,31 @@ impl State {
 
     /// Connects and shows the main view, where the progress is.
     pub fn connect(&mut self, country: CountryCode, tx: &mut Tx) {
-        tx.instant();
+        if tx.by_keys() {
+            tx.instant();
+        }
         self.chosen = Some(country);
-        self.pages.clear();
+        self.leave_for(vec![]);
+        self.travel = self.travel.filter(|_| !tx.by_keys());
         self.notice = None;
         // An older "Connect" may still wait for its answer. The newest one counts.
         self.busy.retain(|task| *task != Task::Connect);
         self.tell_daemon(Task::Connect, move |client| client.connect_to(country));
     }
 
+    /// Shows a page that is closer to the main view, or that view itself.
+    fn leave_for(&mut self, pages: Vec<Page>) {
+        if self.pages != pages {
+            self.travel = Some(Travel::Out);
+            self.cue = None;
+            self.pages = pages;
+        }
+    }
+
     pub fn open(&mut self, page: Page, tx: &mut Tx) {
         tx.instant();
+        self.travel = (!tx.by_keys()).then_some(Travel::In);
+        self.cue = None;
         self.notice = None;
         self.confirm = None;
         self.search.clear();
@@ -623,6 +700,8 @@ impl State {
 
     pub fn back(&mut self, tx: &mut Tx) {
         tx.instant();
+        self.travel = (!tx.by_keys()).then_some(Travel::Out);
+        self.cue = None;
         self.notice = None;
         self.confirm = None;
         self.search.clear();
@@ -890,9 +969,19 @@ fn is_same_connection(old: &TunnelState, new: &TunnelState) -> bool {
 }
 
 /// Runs before each frame, and returns true only when it changed something on screen.
-pub fn poll(state: &mut State, _seconds: f64, tx: &mut Tx) -> bool {
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+pub fn poll(state: &mut State, seconds: f64, tx: &mut Tx) -> bool {
+    #[cfg(any(test, debug_assertions))]
+    let is_told = crate::scenes::tell(state, seconds, tx);
+    #[cfg(not(any(test, debug_assertions)))]
+    let is_told = false;
+    let has_moved = count_down(state, tx);
     let has_new_map = state.draw_map();
-    count_down(state, tx) || has_new_map
+    if has_new_map {
+        // Another country fades in and gets its pin, although nobody pressed anything.
+        tx.animated();
+    }
+    is_told || has_moved || has_new_map
 }
 
 /// Asks for the next second only while there is a countdown, so an idle window does no work.

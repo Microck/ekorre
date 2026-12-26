@@ -3,6 +3,17 @@
 All notable changes to Ekorre are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The squirrel lowers its mask as Ekorre connects, puts it on when the connection is ready and lifts it off when you disconnect. It shakes its head once if the connection is blocked.
+- A light moves around the pin while Ekorre connects. When you switch countries, the map fades in and the pin drops into place. Status text and controls update immediately. Ekorre respects your system’s reduced motion setting.
+
+### Fixed
+
+- Centered the map dot inside its rings and the knobs inside the Settings switches at fractional display scales.
+
 ## [0.1.2] - 2026-12-25
 
 ### Changed

@@ -83,8 +83,7 @@ pub struct Theme {
     pub panel_shadow: Shadow,
     pub pin_shadow: Shadow,
     pub panel_blur: f32,
-    /// The details drawer. Nothing else in the window moves.
-    pub disclosure: Curve,
+    pub motion: Motion,
     /// CSS font lists for `AppSpec::families`.
     pub sans: String,
     pub monospace: String,
@@ -134,6 +133,33 @@ pub struct Radius {
     /// A group of rows.
     pub surface: f32,
     pub panel: f32,
+}
+
+/// How the parts of the window move. Words, status colours and buttons are not among them, because
+/// they must be true at once.
+pub struct Motion {
+    /// The details drawer.
+    pub disclosure: Curve,
+    pub mask_on: Curve,
+    pub mask_off: Curve,
+    /// From one height above the head to the next.
+    pub mask_step: Curve,
+    /// The map of another country, over the old one.
+    pub map: Curve,
+    /// The pin, onto its new place.
+    pub drop: Curve,
+    pub page: Curve,
+    pub notice: Curve,
+    pub press: Curve,
+    // The rest are lengths in seconds. `ui/squirrel.rs` spreads its keyframes over them.
+    pub nod: f64,
+    pub wobble: f64,
+    pub shake: f64,
+    pub ripple: f64,
+    pub bob: f64,
+    pub sweep: f64,
+    /// The frames for each second of an animation that runs for as long as something is pending.
+    pub waiting_rate: f32,
 }
 
 /// The styles under `status` in the theme.
@@ -218,6 +244,12 @@ impl Theme {
                 .as_str()
                 .map(str::to_owned)
                 .ok_or_else(|| format!("typography.family.{name} is not text"))
+        };
+
+        let seconds = |name: &str| Ok::<_, String>(measure(&file["motion"][name], "ms")? / 1000.0);
+        let tween = |name: &str, curve: &str| {
+            let easing = Easing::CubicBezier(easing(&file["motion"][curve])?);
+            Ok::<_, String>(Curve::tween(seconds(name)?, easing))
         };
 
         let mut status = BTreeMap::new();
@@ -309,10 +341,24 @@ impl Theme {
             panel_shadow: shadow("panel")?,
             pin_shadow: shadow("pin")?,
             panel_blur: pixels(&file["elevation"]["panel-backdrop-sigma"])?,
-            disclosure: Curve::tween(
-                measure(&file["motion"]["disclosure"], "ms")? / 1000.0,
-                Easing::CubicBezier(easing(&file["motion"]["easing"])?),
-            ),
+            motion: Motion {
+                disclosure: tween("disclosure", "easing")?,
+                mask_on: tween("mask-on", "easing")?,
+                mask_off: tween("mask-off", "ease-out")?,
+                mask_step: tween("mask-step", "ease-in-out")?,
+                map: tween("map", "ease-out")?,
+                drop: tween("drop", "easing")?,
+                page: tween("page", "ease-out")?,
+                notice: tween("notice", "ease-out")?,
+                press: tween("press", "ease-out")?,
+                nod: seconds("nod")?.into(),
+                wobble: seconds("wobble")?.into(),
+                shake: seconds("shake")?.into(),
+                ripple: seconds("ripple")?.into(),
+                bob: seconds("bob")?.into(),
+                sweep: seconds("sweep")?.into(),
+                waiting_rate: measure(&file["motion"]["waiting-rate"], "")?,
+            },
             sans: family("sans")?,
             monospace: family("mono")?,
         })
@@ -414,6 +460,9 @@ impl Logo {
     }
 }
 
+/// The mask of the squirrel without the head, at the place that it has in `Logo::On.head()`.
+pub const MASK: &[u8] = include_bytes!("../../../assets/icons/ekorre-mask-small.svg");
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayMark {
     On,
@@ -465,6 +514,7 @@ icons! {
     PROXIES = "proxies";
     REFRESH = "refresh";
     RING_QUARTER = "ring-quarter";
+    RING_SPARK = "ring-spark";
     SEARCH = "search";
     TRASH = "trash";
     WIFI = "wifi";
@@ -581,7 +631,7 @@ mod tests {
 
     #[test]
     fn every_interface_icon_is_embedded_and_draws_in_the_colour_of_its_element() {
-        assert_eq!(ICONS.len(), 18);
+        assert_eq!(ICONS.len(), 19);
         for icon in ICONS {
             assert!(icon.view_box().is_some(), "{}", icon.name);
             assert!(icon.body.contains("currentColor"), "{}", icon.name);
