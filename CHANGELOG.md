@@ -11,7 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
-- **Windows installer:** `Setup.exe` now installs the background service. Before, that step failed without a message, and the window could only say that the service is not running. If it fails now, the installer says so.
+- **Windows installer:** `Setup.exe` now installs the background service. Before, that step failed without a message, and the window could only say that the service is not running. It also works when you start it from PowerShell 7. If it fails now, the installer says so.
 - **Windows uninstaller:** It keeps the files when it cannot remove the service, because Ekorre needs them to lift a block.
 - **Windows icon:** Ekorre shows its squirrel in the taskbar, Alt+Tab, and the Start menu.
 
