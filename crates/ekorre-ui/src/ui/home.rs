@@ -4,7 +4,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use ekorre_core::{SourceId, SourceView, documented_ports_notice};
-use rune::{El, LiveRegion, ScrollSpec, SurfaceFit, TextCase, Tx, col, el, icon, row, text};
+use rune::{El, Icon, LiveRegion, ScrollSpec, SurfaceFit, TextCase, Tx, col, el, icon, row, text};
 
 use super::{
     Kind, answers, arrow, asking, bar, button, button_frame, button_text, carries,
@@ -17,11 +17,11 @@ use crate::{
     service::{Snapshot, Task},
     setup::Change,
     status::{
-        CAP_WARNING, cap_warning, closed_ports, cost, disputed_country, exit_country, month_usage,
-        refused_ports,
+        CAP_WARNING, cap_warning, closed_ports, cost, exit_country, month_usage, refused_ports,
     },
     theme::{
-        ALERT, CHEVRON_UP, GEAR, Look, PROXIES, REFRESH, RING_QUARTER, StatusColors, WIFI, theme,
+        ACCOUNT, ALERT, CHEVRON_UP, GEAR, Look, PROXIES, REFRESH, RING_QUARTER, StatusColors, WIFI,
+        theme,
     },
 };
 
@@ -281,7 +281,8 @@ fn panel(s: &State, banner: &Banner) -> El {
                     .key("countdown")
                     .mt(t.space.s1)
             }))
-            .children(sign_in_link(s, banner));
+            .children(sign_in_link(s, banner))
+            .children(account_link(s, banner));
     }
     let connected = s.online().zip(banner.connection.as_ref());
     if let Some((online, connection)) = connected {
@@ -376,24 +377,22 @@ fn status(s: &State, banner: &Banner) -> El {
         return view;
     }
     if let Some(Connection { exit, .. }) = &banner.connection {
-        let (address, color) = match exit {
-            None => ("Exit address not checked yet".to_owned(), t.text_secondary),
-            Some(exit) => match disputed_country(exit) {
-                Some(seen) => (
-                    format!("{}, looks like {}", exit.ip, seen.name()),
-                    t.warning_text,
-                ),
-                None => (exit.ip.to_string(), t.text_secondary),
-            },
+        let (address, style) = match exit {
+            None => ("Exit address not checked yet".to_owned(), t.label),
+            Some(exit) => (exit.ip.to_string(), t.mono),
         };
-        let style = if exit.is_some() { t.mono } else { t.label };
         view = view.child(
-            paragraph(address, style, color)
+            paragraph(address, style, t.text_secondary)
                 .key("status-address")
                 .mt(2.0)
                 .selectable(true),
         );
     }
+    view = view.children(banner.dispute.as_ref().map(|dispute| {
+        paragraph(dispute.clone(), t.label, t.warning_text)
+            .key("status-dispute")
+            .mt(t.space.s1)
+    }));
     if banner.look == Look::ProxyBypass {
         return view.child(
             paragraph(banner.lines.join(" "), t.label, t.warning_text)
@@ -431,34 +430,53 @@ fn status(s: &State, banner: &Banner) -> El {
 }
 
 fn sign_in_link(s: &State, banner: &Banner) -> Option<El> {
-    let t = theme();
     let action = Action::SignIn;
     banner.sign_in.then(|| {
-        let color = if s.is_waiting() {
-            t.text_disabled
-        } else {
-            t.accent_text
-        };
-        row()
-            .key("sign-in")
-            .role("button")
-            .label(action.label())
-            .disabled(s.is_waiting())
-            .min_h(32.0)
-            .mt(t.space.s1)
-            .gap(t.space.s2)
-            .items_center()
-            .self_start()
-            .radius(6.0)
+        text_button("sign-in", action.label(), &WIFI, !s.is_waiting())
             .on_press(move |s: &mut State, tx: &mut Tx| s.act(action, tx))
-            .child(icon(&WIFI, 18.0).color(color).a11y_hidden())
-            .child(
-                text(action.label())
-                    .font(t.label)
-                    .color(color)
-                    .a11y_hidden(),
-            )
     })
+}
+
+/// The way out of a disputed country, when the proxy goes to a provider that Ekorre knows.
+fn account_link(s: &State, banner: &Banner) -> Option<El> {
+    banner.dispute.as_ref()?;
+    let picked = banner.country?;
+    let source = s.source(banner.connection.as_ref()?.source)?;
+    s.provider_of(source)?;
+    let id = source.id;
+    // The page for a new account has the same key for its row, so "Back" returns the focus here.
+    Some(
+        text_button(
+            "open-account",
+            "Add account to choose countries",
+            &ACCOUNT,
+            true,
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| s.account_from_source(id, picked, tx)),
+    )
+}
+
+/// A small button among the sentences of the panel.
+fn text_button(key: &'static str, label: &'static str, image: &'static Icon, enabled: bool) -> El {
+    let t = theme();
+    let color = if enabled {
+        t.accent_text
+    } else {
+        t.text_disabled
+    };
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .disabled(!enabled)
+        .min_h(32.0)
+        .mt(t.space.s1)
+        .gap(t.space.s2)
+        .items_center()
+        .self_start()
+        .radius(6.0)
+        .child(icon(image, 18.0).color(color).a11y_hidden())
+        .child(text(label).font(t.label).color(color).a11y_hidden())
 }
 
 /// It is outside the part that scrolls, which would cut off its focus ring.
@@ -522,7 +540,7 @@ fn details(s: &State, online: &Snapshot, banner: &Banner, connection: &Connectio
             Some(report) => carries(report),
             None => {
                 let id = source.id;
-                let country = banner.place;
+                let country = banner.country;
                 let is_checking = s.is_busy(&Task::Probe(id));
                 let label = if is_checking {
                     "Checking"

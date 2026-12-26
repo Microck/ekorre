@@ -393,18 +393,21 @@ mod unix {
         }
 
         fn connects_through_every_kind(&self, world: &World, window: &mut Window) {
-            for (country, name, exit) in [
-                ("SE", "Sweden", "192.0.2.24"),
-                ("DE", "Germany", "198.51.100.24"),
-                ("FR", "France", "203.0.113.24"),
-                ("NL", "Netherlands", "2001:db8::24"),
-                ("NO", "Norway", "203.0.113.25"),
+            for (country, name, headline, exit) in [
+                ("SE", "Sweden", "Connected to Sweden", "192.0.2.24"),
+                ("DE", "Germany", "Connected to Germany", "198.51.100.24"),
+                ("FR", "France", "Connected to France", "203.0.113.24"),
+                // The database puts this exit in Sweden.
+                (
+                    "NL",
+                    "Netherlands",
+                    "Connected, but websites see Sweden, not Netherlands",
+                    "2001:db8::24",
+                ),
+                ("NO", "Norway", "Connected to Norway", "203.0.113.25"),
             ] {
                 let text = self.text(&["connect", country], "");
-                assert!(
-                    text.starts_with(&format!("Connected to {name}\n")),
-                    "{text}"
-                );
+                assert!(text.starts_with(&format!("{headline}\n")), "{text}");
                 assert!(text.contains(exit), "{text}");
                 let status = self.status();
                 assert!(self.is_connected_to(country), "{status:?}");

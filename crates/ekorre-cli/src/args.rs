@@ -54,7 +54,8 @@ pub enum Command {
         /// Default protocol for lines without a scheme
         #[arg(long, default_value = "http", value_parser = scheme())]
         scheme: Scheme,
-        /// Country code for every proxy in the list. Omit to detect via probe
+        /// Country to ask the provider for where Ekorre can, or else the one the proxies are in.
+        /// Omit to detect via probe
         #[arg(long, value_name = "CC")]
         country: Option<CountryCode>,
         /// Preview parsed lines without saving

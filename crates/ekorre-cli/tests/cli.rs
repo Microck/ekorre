@@ -414,6 +414,29 @@ Saved 1 of 3. Skipped 2 lines. Lines without a scheme used http.
 }
 
 #[test]
+fn import_says_when_a_country_cannot_be_chosen_that_way() {
+    let daemon = importing_daemon();
+    let list = "203.0.113.7:8080\npr.oxylabs.io:7777:customer-alice:s3cret\n";
+    let ran = daemon.run(&["import", "--country", "IL"], list);
+    assert_eq!(ran.code, 0, "{ran:?}");
+    assert_eq!(
+        ran.err,
+        "Oxylabs residential picks a random country for these lines. --country only labels them. \
+         Add your account to choose countries: ekorre account add --template oxylabs-residential \
+         --username NAME --country IL\n"
+    );
+    // Without a wish, or with one that the login asks for, there is nothing to say.
+    let asks =
+        "pr.oxylabs.io:7777:customer-alice-cc-IL:s3cret\ngate.decodo.com:10001:alice:s3cret\n";
+    for (arguments, list) in [
+        (&["import"][..], list),
+        (&["import", "--country", "IL"], asks),
+    ] {
+        assert_eq!(daemon.run(arguments, list).err, "", "{arguments:?}");
+    }
+}
+
+#[test]
 fn an_import_that_saves_nothing_fails() {
     let daemon = importing_daemon();
     let file = daemon.path("proxies.txt");
@@ -742,6 +765,7 @@ fn a_closed_pipe_is_not_an_error() {
         country: Some(code("SE")),
         sources: 1,
         disputed: false,
+        on_request: false,
     });
     let countries: Vec<CountryEntry> = countries.collect();
     let daemon = Daemon::start(move |_| {

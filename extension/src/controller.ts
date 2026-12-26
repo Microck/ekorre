@@ -8,7 +8,7 @@ import type { Platform } from "./platform/platform.ts";
 import { decide, isSameChoice, isSameRoute } from "./route.ts";
 import type { Choice, Decision, Prepared, Route, Situation } from "./route.ts";
 import { countryName } from "./shared/countries.ts";
-import { TemplateError, randomSessionToken } from "./shared/template.ts";
+import { TemplateError, randomSessionToken, readProviderLine } from "./shared/template.ts";
 import { formatEndpoint } from "./shared/value.ts";
 import {
   BackupError,
@@ -241,15 +241,22 @@ export class Controller {
           scheme,
           username,
           countries,
+          asksForCountry: false,
         })),
-        ...proxies.map(({ id, scheme, host, port, credentials, country }) => ({
-          id,
-          label: formatEndpoint(host, port),
-          isAccount: false,
-          scheme,
-          username: credentials?.username ?? null,
-          countries: country ? [country] : [],
-        })),
+        ...proxies.map((proxy) => {
+          const { id, scheme, host, port, credentials } = proxy;
+          const line = readProviderLine(proxy);
+          const country = proxy.country ?? line?.country;
+          return {
+            id,
+            label: formatEndpoint(host, port),
+            isAccount: false,
+            scheme,
+            username: credentials?.username ?? null,
+            countries: country ? [country] : [],
+            asksForCountry: line !== null,
+          };
+        }),
       ],
       blockWebRtc,
       webRtcProblem: await this.shell.setWebRtcPolicy(policy),
@@ -272,7 +279,7 @@ function title(situation: Situation, choice: Choice | null): string {
     case "connected":
       return `Ekorre: connected to ${place}`;
     case "desktop":
-      return `Ekorre: using desktop connection to ${place}`;
+      return `Ekorre: using desktop connection to ${situation.seen ? countryName(situation.seen) : place}`;
     case "blocked":
       return `Ekorre: traffic blocked. ${situation.reason}`;
     case "unprotected":

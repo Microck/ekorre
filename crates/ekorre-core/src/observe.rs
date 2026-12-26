@@ -77,7 +77,7 @@ pub enum UpstreamFailure {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProbeReport {
     pub source: SourceId,
-    /// The country asked of an account. `None` for a static proxy.
+    /// The country that Ekorre asked the provider for. `None` for a proxy with one exit.
     pub country: Option<CountryCode>,
     pub tcp: Check,
     pub remote_dns: Check,

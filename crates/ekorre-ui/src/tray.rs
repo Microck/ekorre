@@ -60,9 +60,9 @@ pub fn view(state: &State) -> TrayView {
     }
 }
 
-/// "Connected, Sweden".
+/// "Connected, Sweden". The country is the one that the window shows, but only while Ekorre has one.
 fn status_line(banner: &Banner) -> String {
-    match banner.country {
+    match banner.country.and(banner.place) {
         Some(country) => format!("{}, {}", banner.title, country.name()),
         None => banner.title.clone(),
     }

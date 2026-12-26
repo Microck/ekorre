@@ -205,9 +205,100 @@ fn the_main_view_shows_what_the_daemon_reports() {
     let text = words(&open("system-proxy", NORMAL));
     assert!(text.contains("Only some apps use your proxy. Others go online directly, and nothing is blocked if it fails."));
     assert!(!text.contains("Every app on this device goes"));
+}
 
-    let text = words(&open("connected-disputed", NORMAL));
-    assert!(text.contains("198.51.100.24, looks like Belgium"));
+#[test]
+fn a_disputed_country_leads_the_window_and_reconnect_keeps_the_choice() {
+    let mut window = open("connected-disputed", NORMAL);
+    let shown = |key: &str| element(&window, key).text.unwrap();
+    assert_eq!(shown("status-country"), "Belgium");
+    assert_eq!(shown("status-address"), "198.51.100.24");
+    assert_eq!(
+        shown("status-dispute"),
+        "You picked Sweden, but websites see Belgium."
+    );
+    // This proxy is at no provider that Ekorre knows.
+    assert!(window.find("open-account").is_none());
+
+    window.click("reconnect");
+    assert!(window.state.is_busy(&Task::Connect));
+    assert_eq!(window.state.chosen, Some(country("SE")));
+}
+
+#[test]
+fn the_list_of_countries_does_not_claim_a_disputed_one() {
+    let mut window = open("connected-disputed", NORMAL);
+    window.click("open-countries");
+    let label = element(&window, "country-SE").label.unwrap();
+    assert_eq!(label, "Sweden, connected, but websites see Belgium");
+    let mut window = open("connected", NORMAL);
+    window.click("open-countries");
+    let label = element(&window, "country-SE").label.unwrap();
+    assert_eq!(label, "Connected to Sweden");
+}
+
+/// The daemon does not give out the password, so that is all that is left to type.
+#[test]
+fn a_disputed_line_of_a_known_provider_leads_to_an_account() {
+    let mut window = open("connected-random-country", NORMAL);
+    assert_eq!(
+        element(&window, "status-country").text.as_deref(),
+        Some("India")
+    );
+    window.click("open-account");
+    window.frame(0.0);
+    assert_eq!(window.state.page(), Some(Page::Account));
+    let form = &window.state.account;
+    assert_eq!(form.template().id, "oxylabs-residential");
+    assert_eq!(form.username.text, "alice");
+    assert!(form.password.is_empty());
+    assert_eq!(form.countries, [country("IL")].into());
+
+    window.click("add-account");
+    assert!(words(&window).contains("Enter the password."));
+    key(&mut window, Key::Escape);
+    assert_eq!(focused(&window).as_deref(), Some("open-account"));
+}
+
+/// The owner's lines. There is nothing to add, because Ekorre asks for the country itself.
+#[test]
+fn lines_that_ask_for_a_country_lead_to_any_of_them() {
+    let mut window = open("any-country", NORMAL);
+    assert_eq!(window.state.target(), Some(country("IL")));
+    type_in(&mut window, "germany");
+    assert_eq!(
+        element(&window, "country-DE").label.as_deref(),
+        Some("Connect to Germany")
+    );
+    window.click("country-DE");
+    assert!(window.state.is_busy(&Task::Connect));
+    assert_eq!(window.state.target(), Some(country("DE")));
+
+    // Without a country of their own, the list of countries is the next step.
+    let mut window = open("any-country", NORMAL);
+    window.update(|state, _| {
+        state.pages.clear();
+        if let Daemon::Online(snapshot) = &mut state.daemon
+            && let Ok(inventory) = &mut snapshot.inventory
+        {
+            for entry in &mut inventory.countries {
+                entry.on_request = true;
+            }
+        }
+    });
+    window.frame(0.0);
+    assert_eq!(window.state.target(), None);
+    window.click("main-action");
+    assert_eq!(window.state.page(), Some(Page::Countries));
+
+    let page = words(&open("proxy-any-country", NORMAL));
+    assert!(page.contains("this proxy works for any of them."), "{page}");
+    assert!(page.contains("Check Israel"), "{page}");
+}
+
+fn type_in(window: &mut Window, text: &str) {
+    window.click("search");
+    type_text(window, text);
 }
 
 /// Only one sentence fits below the header. The others must not get lost.

@@ -8,7 +8,7 @@ use ekorre_core::{
     BlockReason, ByteCount, Check, Config, ConfigExport, ConnectStage, CountryCode, CountryEntry,
     CountryVerdict, ErrorReason, ExitObservation, Mode, PortCheck, ProbeReport, ProxySource,
     Resume, Scheme, Settings, SourceId, SourceView, StaticProxy, TunnelState, UnixMillis,
-    UpstreamFailure, Usage, ipc::Status,
+    UpstreamFailure, Usage, group_by_country, ipc::Status,
 };
 use rune::{SecretInput, TextEdit};
 
@@ -160,6 +160,26 @@ pub const SCENES: &[Scene] = &[
         }
         online(s, state);
     }),
+    // A plain line of a provider that picks the country itself, saved under another one.
+    ("connected-random-country", |s| {
+        let mut state = connected(s.now, Mode::Tunnel);
+        if let TunnelState::Connected {
+            country: picked,
+            exit: seen,
+            ..
+        } = &mut state
+        {
+            *picked = country("IL");
+            *seen = Some(exit(s.now, "IN", CountryVerdict::Disputed));
+        }
+        online(s, state);
+        if let Ok(inventory) = &mut snapshot(s).inventory {
+            let source = &mut inventory.sources[0];
+            source.label = "pr.oxylabs.io:7777".to_owned();
+            source.countries = vec![country("IL")];
+            source.country_override = Some(country("IL"));
+        }
+    }),
     // Right after connecting through a proxy that nothing has checked.
     ("connected-unchecked", |s| {
         let mut state = connected(s.now, Mode::Tunnel);
@@ -283,6 +303,46 @@ pub const SCENES: &[Scene] = &[
         s.import.text = TextEdit::new(
             "203.0.113.7:8080:alice:s3cret\nproxy.example.com:8080:alice:12345\n203.0.113.8\n",
         );
+        s.import.refresh();
+    }),
+    // Ekorre can ask this provider for a country.
+    ("paste-any-country", |s| {
+        scene(s, "paste-random-country");
+        s.import.text = TextEdit::new(
+            "gate.decodo.com:10001:alice:s3cret\ngate.decodo.com:10002:alice:s3cret\n",
+        );
+        s.import.refresh();
+    }),
+    ("any-country", |s| {
+        page(s, Page::Countries);
+        let sources: Vec<ProxySource> = (1..=2)
+            .map(|number| {
+                ProxySource::Static(StaticProxy {
+                    id: id(number),
+                    scheme: Scheme::Http,
+                    host: "gate.decodo.com".to_owned(),
+                    port: 10_000 + u16::from(number),
+                    username: Some("alice".to_owned()),
+                    country: Some(country("IL")),
+                })
+            })
+            .collect();
+        s.recent.clear();
+        snapshot(s).inventory = Ok(Inventory {
+            countries: group_by_country(&sources, |_| None),
+            sources: sources.iter().map(|source| source.view(None)).collect(),
+        });
+    }),
+    ("proxy-any-country", |s| {
+        scene(s, "any-country");
+        s.pages = vec![Page::Proxy(id(1))];
+    }),
+    ("paste-random-country", |s| {
+        page(s, Page::Paste);
+        s.import.text = TextEdit::new(
+            "pr.oxylabs.io:7777:customer-alice:s3cret\npr.oxylabs.io:7777:customer-bob:s3cret\n",
+        );
+        s.import.country = Some(country("IL"));
         s.import.refresh();
     }),
     ("paste-empty", |s| page(s, Page::Paste)),
@@ -530,6 +590,7 @@ pub fn online(s: &mut State, state: TunnelState) {
         country: code.map(country),
         sources,
         disputed,
+        on_request: false,
     };
     let inventory = Inventory {
         countries: vec![

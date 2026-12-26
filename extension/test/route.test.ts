@@ -46,6 +46,14 @@ describe("a country of the desktop app", () => {
     });
   });
 
+  test("keeps the desktop tunnel when websites see another country, and says which", () => {
+    expect(route("SE", paired({ ...CONNECTED_SE, seen: "BE" }))).toEqual({
+      route: { kind: "direct" },
+      situation: { kind: "desktop", seen: "BE" },
+      lend: null,
+    });
+  });
+
   test("goes through its own port when the desktop is elsewhere", () => {
     const { route: chosen, situation, lend } = route("DE", paired(CONNECTED_SE), LEASE);
     expect(chosen).toEqual({

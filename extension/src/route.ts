@@ -35,8 +35,11 @@ export type Situation =
   | { readonly kind: "off" }
   | { readonly kind: "connecting" }
   | { readonly kind: "connected" }
-  /** The desktop tunnel carries this browser too. A second proxy would only slow it down. */
-  | { readonly kind: "desktop" }
+  /**
+   * The desktop tunnel carries this browser too. A second proxy would only slow it down. `seen` is
+   * the country that websites see, when it is not the chosen one.
+   */
+  | { readonly kind: "desktop"; readonly seen?: CountryCode }
   | { readonly kind: "blocked"; readonly reason: string }
   /** Something else controls the proxy, so Ekorre can neither route nor block. */
   | { readonly kind: "unprotected"; readonly reason: string };
@@ -89,7 +92,8 @@ function decideDesktop(country: CountryCode, { link, lease, leaseScheme }: Facts
     case "paired":
   }
   if (link.desktop.protection === "full_device" && link.desktop.country === country) {
-    return { route: DIRECT, situation: { kind: "desktop" }, lend: null };
+    const { seen } = link.desktop;
+    return { route: DIRECT, situation: { kind: "desktop", ...(seen && { seen }) }, lend: null };
   }
   // A lease for another country is on its way out.
   if (lease.state === "open" && lease.lease.country === country) {

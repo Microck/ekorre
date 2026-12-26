@@ -64,6 +64,10 @@ LINE  PROXY
 Saved 2 of 2. Lines without a scheme used socks5.
 ```
 
+For plain Decodo lines on `gate.decodo.com`, ports `7000` and `10000` to `49999`, Ekorre asks Decodo for the country you choose. It adds the country to the username when it connects and keeps your port and password. You can switch to any other country, and lines you saved earlier work the same way. Ekorre leaves a login alone if it holds anything it does not know, such as a city.
+
+For every other proxy, the country is a label that says where the proxy is. If a line goes to the gateway of another [built-in provider](/docs/guides/provider-accounts) and its login names no country, the provider picks a random one. `ekorre import --country` and the **Paste a list** page then tell you to add your account instead.
+
 If you omit `--country`, Ekorre imports the proxies without a country and groups them under `-` (`Unknown (run ekorre probe)`) in `ekorre countries`.
 
 Run `ekorre probe` to detect their exit countries from the local DB-IP database, or assign a country on the proxy's detail page in `ekorre-ui`.

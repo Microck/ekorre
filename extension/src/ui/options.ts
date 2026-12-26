@@ -3,7 +3,7 @@ import { isPort } from "../native/protocol.ts";
 import { countryName, isCountryCode } from "../shared/countries.ts";
 import { parseList } from "../shared/import.ts";
 import type { ParsedRow } from "../shared/import.ts";
-import { PROVIDER_PRESETS, usesPassword, usesPort, usesUsername } from "../shared/template.ts";
+import { PROVIDER_PRESETS, readProviderLine, usesPassword, usesPort, usesUsername } from "../shared/template.ts";
 import type { ProviderAccount, ProviderTemplate } from "../shared/template.ts";
 import { SCHEMES } from "../shared/value.ts";
 import type { Scheme } from "../shared/value.ts";
@@ -98,8 +98,11 @@ function showSources(saved: ReadonlyArray<SourceView>): void {
   }
 }
 
-function sourceRow({ id, label, isAccount, scheme, username, countries }: SourceView): HTMLElement {
-  const places = countries.map(countryName).join(", ") || "Country not set";
+function sourceRow(source: SourceView): HTMLElement {
+  const { id, label, isAccount, scheme, username, countries, asksForCountry } = source;
+  const places = asksForCountry
+    ? "Any country"
+    : countries.map(countryName).join(", ") || "Country not set";
   const facts = [scheme.toUpperCase(), username, places].filter(Boolean).join(", ");
   const remove = make("button", { type: "button", className: "secondary" }, icon("trash"), "Remove");
   remove.setAttribute("aria-label", `Remove ${label}`);
@@ -126,6 +129,7 @@ webRtc.addEventListener("change", () => {
 const importForm = find("#import", HTMLFormElement);
 const importText = control(importForm, "text", HTMLTextAreaElement);
 const importCountry = control(importForm, "country", HTMLSelectElement);
+const importAbout = find("#import-about", HTMLElement);
 const importResult = find("#import .result", HTMLElement);
 const importButton = find("#import button", HTMLButtonElement);
 const preview = find("#preview", HTMLElement);
@@ -144,6 +148,11 @@ function showPreview(): void {
   find("#preview h3", HTMLElement).textContent =
     `${ready} ready${skipped > 0 ? `, ${skipped} skipped` : ""}`;
   find("#preview ul", HTMLElement).replaceChildren(...rows.map(previewRow));
+  const proxies = rows.flatMap(({ outcome }) => (outcome.type === "parsed" ? [outcome] : []));
+  importAbout.textContent =
+    proxies.length > 0 && proxies.every((proxy) => readProviderLine(proxy) !== null)
+      ? "Ekorre asks the provider for this country. You can switch to any other later."
+      : "Where the proxies are. It does not ask your provider for this country.";
   importButton.textContent = ready > 0 ? `Add ${proxyCount(ready)}` : "Add proxies";
 }
 

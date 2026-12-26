@@ -429,7 +429,8 @@ impl Daemon {
         match result {
             Ok(exit) => {
                 if let Some(current) = &self.current {
-                    self.picker.worked(current.source, current.country);
+                    let verdict = exit.as_ref().map(|exit| exit.verdict);
+                    self.picker.worked(current.source, current.country, verdict);
                 }
                 self.exit_check_due = exit.is_none().then(|| Instant::now() + EXIT_CHECK_INTERVAL);
                 self.step(Input::ExitChecked { attempt, exit });

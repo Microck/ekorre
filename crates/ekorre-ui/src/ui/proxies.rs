@@ -2,6 +2,7 @@
 
 use ekorre_core::{
     ParsedOutcome, ParsedRow, Scheme, SessionMode, SourceId, SourceView, documented_ports_notice,
+    random_country_notice,
 };
 use rune::{El, Icon, TextEdit, Tx, col, icon, row, secret_input, text, text_input};
 
@@ -79,6 +80,7 @@ pub fn list(s: &State) -> El {
 
 fn places(source: &SourceView) -> String {
     match &source.countries[..] {
+        _ if source.asks_for_country() => "any country".to_owned(),
         [] => "country not set".to_owned(),
         [only] => only.name().to_owned(),
         many => format!("{} countries", many.len()),
@@ -94,6 +96,7 @@ pub fn detail(s: &State, id: SourceId) -> El {
         return body([remark("This proxy was removed.")]);
     };
     let is_checking = s.is_busy(&Task::Probe(id));
+    let asks = source.asks_for_country();
 
     let mut facts = block("facts").child(paragraph(
         match &source.username {
@@ -117,6 +120,7 @@ pub fn detail(s: &State, id: SourceId) -> El {
     if !source.is_account {
         let value = match (source.country_override, source.countries.first()) {
             (Some(country), _) => country.name().to_owned(),
+            (None, Some(country)) if asks => country.name().to_owned(),
             (None, Some(country)) => format!("{}, observed", country.name()),
             (None, None) => "Not set".to_owned(),
         };
@@ -128,6 +132,12 @@ pub fn detail(s: &State, id: SourceId) -> El {
                 },
             )],
         ));
+        if asks {
+            children.push(hint(
+                "Ekorre asks the provider for the country you connect to, so this proxy works for \
+                 any of them.",
+            ));
+        }
     }
 
     // An account can have several countries. The one in use is the most useful one.
@@ -177,8 +187,8 @@ pub fn detail(s: &State, id: SourceId) -> El {
             );
         }
     }
-    // Only an account needs a country to check.
-    let country = place.filter(|_| source.is_account);
+    // Only a proxy that is asked for a country needs one to check.
+    let country = place.filter(|_| source.is_account || asks);
     let label = match (is_checking, country) {
         (true, _) => "Checking".to_owned(),
         (false, Some(country)) => format!("Check {}", country.name()),
@@ -238,25 +248,57 @@ pub fn paste(s: &State) -> El {
     .key("paste-field");
     let chosen = SCHEMES.iter().position(|scheme| *scheme == form.scheme);
     let names = SCHEMES.map(scheme_name);
-    let mut children = vec![
-        block("list").child(input).child(hint(
-            "host:port, host:port:user:password, user:password@host:port, or socks5://host:port",
-        )),
+    let mut children = vec![block("list").child(input).child(hint(
+        "host:port, host:port:user:password, user:password@host:port, or socks5://host:port",
+    ))];
+    if let Some((preset, _)) = form.random_country(&s.account.presets) {
+        let provider = &s.account.presets[preset].name;
+        children.push(
+            sunken("random-country")
+                .role("status")
+                .child(paragraph(
+                    format!(
+                        "{} Add your account to choose countries.",
+                        random_country_notice(provider)
+                    ),
+                    t.label,
+                    t.warning_text,
+                ))
+                .child(
+                    button("open-account", "Add account", Kind::Secondary, !is_busy)
+                        .mt(t.space.s1)
+                        .on_press(|s: &mut State, tx: &mut Tx| s.account_from_paste(tx)),
+                ),
+        );
+    }
+    let (country_label, about) = if form.asks_for_country() {
+        (
+            "Country",
+            "Ekorre asks the provider for this country. You can switch to any other later.",
+        )
+    } else {
+        (
+            "Proxies are in",
+            "Only a label. It does not ask your provider for this country.",
+        )
+    };
+    children.extend([
         group(
             "country",
             [link_row(
                 "open-pick",
-                "Country",
+                country_label,
                 form.country.map_or("Choose a country", |c| c.name()),
             )
             .on_press(|s: &mut State, tx: &mut Tx| s.open(Page::Pick(Pick::Paste), tx))],
         ),
+        hint(about),
         section("Default protocol"),
         segments("scheme", "Default protocol", &names, chosen, |s, index| {
             s.import.scheme = SCHEMES[index];
             s.import.refresh();
         }),
-    ];
+    ]);
 
     let (rows, hidden) = form.preview();
     if !rows.is_empty() {

@@ -141,10 +141,14 @@ pub struct Banner {
     pub tray: TrayMark,
     pub title: String,
     pub tone: Tone,
-    /// The country that Ekorre connects to, uses or holds traffic for.
+    /// The country that Ekorre connects to, uses or holds traffic for. It is the user's choice, so
+    /// every button that acts on a country takes this one.
     pub country: Option<CountryCode>,
-    /// The country on the map and below the title: that one, or else the one that comes next.
+    /// The country to show, on the map and below the title: the one that websites see when the exit
+    /// check disputes the choice, or else the choice, or else the one that comes next.
     pub place: Option<CountryCode>,
+    /// Says that `country` and `place` differ. Only while connected.
+    pub dispute: Option<String>,
     pub connection: Option<Connection>,
     /// The quarters of the ring around the pin that are done. Only while connecting.
     pub progress: Option<u8>,
@@ -293,6 +297,7 @@ impl Banner {
             tone: Tone::Unknown,
             country: None,
             place: None,
+            dispute: None,
             connection: None,
             progress: None,
             lines,
@@ -327,10 +332,11 @@ impl Banner {
             TunnelState::Disconnected { resume, .. } => *resume,
             _ => None,
         };
-        let place = state
+        let target = state
             .country()
             .or(resume.map(|resume| resume.country))
             .or(chosen);
+        let seen = state.disputed_country();
         let (main, disconnect) = main_buttons(state, chosen);
         Self {
             look,
@@ -345,7 +351,14 @@ impl Banner {
                 _ => Tone::Look,
             },
             country: state.country(),
-            place,
+            place: seen.or(target),
+            dispute: state.country().zip(seen).map(|(picked, seen)| {
+                format!(
+                    "You picked {}, but websites see {}.",
+                    picked.name(),
+                    seen.name()
+                )
+            }),
             connection: match state {
                 TunnelState::Connected { source, exit, .. } => Some(Connection {
                     source: *source,
@@ -362,8 +375,8 @@ impl Banner {
             // Only a firewall needs opening, and system-proxy mode has none.
             sign_in: status.protection == Protection::Blocking
                 && matches!(state, TunnelState::Blocked { reason, .. } if may_be_a_login_page(reason)),
-            switch_row: place.and_then(|place| match state {
-                TunnelState::Connected { .. } => Some(SwitchRow::SwitchOrReconnect(place)),
+            switch_row: target.and_then(|target| match state {
+                TunnelState::Connected { .. } => Some(SwitchRow::SwitchOrReconnect(target)),
                 TunnelState::Connecting { .. }
                 | TunnelState::Blocked { .. }
                 | TunnelState::Disconnected { resume: None, .. } => Some(SwitchRow::Switch),

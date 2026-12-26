@@ -72,13 +72,13 @@ An event has the shape `{"kind": "event", "event": <HostEvent>}`. Events start o
 
 | Event `type` | Fields | Description |
 | --- | --- | --- |
-| `desktop_changed` | `desktop: DesktopStatus` | Emitted whenever the desktop protection level or connected country changes. |
+| `desktop_changed` | `desktop: DesktopStatus` | Emitted whenever the desktop protection level, connected country, or country that websites see changes. |
 | `lease_ended` | `lease: Uuid` | `ekorred` closed the lease (for example because its source was removed, its country changed, or the configuration was replaced). |
 | `daemon_lost` | *(none)* | The IPC connection to `ekorred` ended unexpectedly. All leases from that session are closed. |
 
 ### Shared payload types
 
-- `DesktopStatus`: `{"protection": "full_device" | "proxy_aware_apps_only" | "blocking" | "none", "country": "<CC>" | null}`. `country` is non-null only while `ekorred` is in `Connected` state.
+- `DesktopStatus`: `{"protection": "full_device" | "proxy_aware_apps_only" | "blocking" | "none", "country": "<CC>" | null}`. `country` is the country the user picked, and non-null only while `ekorred` is in `Connected` state. When the exit check finds another country, `"seen": "<CC>"` names the one that websites see. The field is absent otherwise.
 - `IpcError`: `{"code": <ErrorCode>, "message": "<string>"}`. Possible `ErrorCode` values are `forbidden`, `protocol_mismatch`, `invalid_request`, `not_found`, `no_proxy_for_country`, `invalid_template`, `invalid_config`, `secret_store_failed`, and `internal`.
 
 ```json title="Example host responses and events"

@@ -400,7 +400,8 @@ The state still comes from `Protection` first, as `Banner::online` does. The lab
 Rules:
 
 - **Safety sentences stay in view.** The missing kill switch, blocked traffic and direct traffic never go into the drawer.
-- If the exit address looks like another country, the address line says so in `warning.text`: "198.51.100.24, looks like Belgium". Before the first check it says "Exit address not checked yet".
+- If the exit check sees another country than the user picked, the map, the pin and the title show the country that websites see. Below the address, `warning.text` says "You picked Israel, but websites see India." If the proxy goes to the gateway of a preset, is not an account, and Ekorre cannot ask for a country through it, "Add account to choose countries" follows as a 32 high text button in `accent.text`. It opens the account form with everything but the password.
+- Before the first check the address line says "Exit address not checked yet", and the title is the country that the user picked.
 - "Sign in to Wi-Fi" is a 32 high text button in `accent.text` with the Wi-Fi icon. It takes the place of the sentence that `advice` adds, and shows when `Action::SignIn` is offered.
 - The sign-in question replaces the sentences and the actions in the same panel: "Allow Wi-Fi sign-in (5 min)" in danger, then "Keep blocking" in secondary.
 - The sentences are `label` text. The first is `text.primary` when traffic is blocked or its state is unknown, and `text.secondary` otherwise.
@@ -455,9 +456,11 @@ The pickers for proxies, accounts and automatic connection use the same search a
 1. Text area in `mono`, at least 104 high, label "One proxy on each line".
 2. The formats that work, as a `caption`.
 3. **Type, for lines that name none**, four segments.
-4. A Country row.
+4. A row for the country with a `caption`. If Ekorre can ask for a country through every proxy in the list, the row is "Country" and the caption "Ekorre asks the provider for this country. You can switch to any other later." Otherwise it is "Proxies are in", and the caption says it is only a label.
 5. **2 ready, 1 skipped**, a group of `bg.surface` rows. A `check` in `success.text` or an `alert` in `warning.text`, the proxy in `mono`, then the login or the problem. An unclear line shows its readings as secondary buttons.
 6. Footer: "Add 2 proxies" in primary.
+
+If a line goes to the gateway of a preset, its login names no country, and Ekorre cannot ask for one, a `bg.sunken` box below the formats says in `warning.text` "Oxylabs residential picks a random country for these lines. Add your account to choose countries." Its secondary button opens the account form with the provider, type, login and country filled in.
 
 Never show a password in the preview.
 

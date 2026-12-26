@@ -3,6 +3,22 @@
 All notable changes to Ekorre are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Countries for pasted Decodo lines:** Paste plain Decodo lines, choose a country, and Ekorre asks Decodo for it. You can switch to any other country, and your ports stay the same. Lines you saved earlier work too. The browser extension does the same with its own proxies.
+- **Lines without a country:** When you paste lines of another provider that picks a random country, Ekorre says so and offers to add your account, with the login already filled in. `ekorre import --country` prints the same advice.
+
+### Changed
+
+- **Which proxy comes first:** Ekorre prefers proxies that ask for your country over ones with a random country, and puts a proxy last seen in another country behind the others.
+- **Paste a list:** The country row says whether Ekorre asks your provider for the country or only labels the proxies.
+
+### Fixed
+
+- **Wrong country while connected:** If websites see another country than the one you picked, the window, map, tray, `ekorre status`, and browser extension now show the country that websites see. The window explains the difference, and **Reconnect** still uses your choice.
+
 ## [0.1.2] - 2026-12-25
 
 ### Changed

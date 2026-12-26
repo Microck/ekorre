@@ -68,7 +68,14 @@ pub fn headline(state: &TunnelState) -> String {
             };
             format!("Connecting to {}: {stage}", country.name())
         }
-        TunnelState::Connected { country, .. } => format!("Connected to {}", country.name()),
+        TunnelState::Connected { country, .. } => match state.disputed_country() {
+            Some(seen) => format!(
+                "Connected, but websites see {}, not {}",
+                seen.name(),
+                country.name()
+            ),
+            None => format!("Connected to {}", country.name()),
+        },
         TunnelState::Disconnecting => "Disconnecting".to_owned(),
         TunnelState::Blocked {
             country,
@@ -140,6 +147,7 @@ pub fn countries(entries: &[CountryEntry]) -> String {
     }
     let rows: Vec<Vec<String>> = entries
         .iter()
+        .filter(|entry| !entry.on_request)
         .map(|entry| {
             let (code, name) = match entry.country {
                 Some(country) => (country.to_string(), country.name()),
@@ -153,7 +161,15 @@ pub fn countries(entries: &[CountryEntry]) -> String {
             vec![code, name.into(), entry.sources.to_string(), note.into()]
         })
         .collect();
-    table(&["CODE", "COUNTRY", "PROXIES", ""], &rows)
+    let mut text = table(&["CODE", "COUNTRY", "PROXIES", ""], &rows);
+    // More than 200 rows would bury the ones that the user set up.
+    if let Some(entry) = entries.iter().find(|entry| entry.on_request) {
+        text.push_str(&format!(
+            "\nEvery other country works too. Ekorre asks the provider for it (proxies: {}).\n",
+            entry.sources
+        ));
+    }
+    text
 }
 
 pub fn sources(sources: &[SourceView]) -> String {
@@ -168,7 +184,11 @@ pub fn sources(sources: &[SourceView]) -> String {
                 source.label.clone(),
                 source.scheme.to_string(),
                 source.username.clone().unwrap_or_else(|| "-".to_owned()),
-                codes(&source.countries),
+                if source.asks_for_country() {
+                    "any".to_owned()
+                } else {
+                    codes(&source.countries)
+                },
             ]
         })
         .collect();
@@ -343,6 +363,7 @@ mod tests {
             country,
             sources,
             disputed,
+            on_request: false,
         };
         let text = countries(&[
             entry(Some(code("AX")), 1, false),
@@ -357,6 +378,16 @@ AX    Åland Islands               1
 SE    Sweden                      12       exit IP mapped to another country
 -     Unknown (run ekorre probe)  3
 "
+        );
+        let asked = CountryEntry {
+            on_request: true,
+            ..entry(Some(code("DE")), 2, false)
+        };
+        let text = countries(&[asked, entry(Some(code("IL")), 2, false)]);
+        assert!(!text.contains("Germany"), "{text}");
+        assert!(
+            text.ends_with("Ekorre asks the provider for it (proxies: 2).\n"),
+            "{text}"
         );
     }
 
@@ -380,7 +411,7 @@ SE    Sweden                      12       exit IP mapped to another country
         assert_eq!(
             status(&connected(Mode::Tunnel, Some(exit)), UnixMillis(3_900_000)),
             "\
-Connected to Sweden
+Connected, but websites see Germany, not Sweden
 Protection  all traffic on this device uses the proxy
 Exit        198.51.100.24, GeoIP maps it to Germany
 Connected   for 1 h 5 min

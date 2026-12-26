@@ -84,6 +84,25 @@ impl Default for AccountForm {
 }
 
 impl AccountForm {
+    /// Starts over with what a single proxy of this provider says about the account behind it.
+    /// `password` is empty for a saved proxy, because the daemon never gives one out.
+    pub fn start_from(
+        &mut self,
+        preset: usize,
+        scheme: Scheme,
+        username: &str,
+        password: &str,
+        country: Option<CountryCode>,
+    ) {
+        self.clear();
+        self.scheme = scheme;
+        self.choose_preset(Some(preset));
+        let provider = &self.presets[preset];
+        self.username = TextEdit::new(provider.plain_username(username));
+        self.password = SecretInput::new(provider.plain_password(password).to_owned());
+        self.countries.extend(country);
+    }
+
     pub fn choose_preset(&mut self, preset: Option<usize>) {
         self.preset = preset;
         // Keep the user's choices where the new provider allows them.
@@ -357,6 +376,27 @@ mod tests {
         form.choose_preset(Some(without_https));
         assert_eq!(form.scheme, form.presets[without_https].schemes[0]);
         assert_eq!(form.username.text, "alice");
+    }
+
+    /// SOCKS4 is in no preset, and a pasted login can already have what the template adds.
+    #[test]
+    fn a_form_from_a_pasted_proxy_builds_the_login_that_a_typed_one_does() {
+        let mut form = AccountForm::default();
+        let iproyal = form
+            .presets
+            .iter()
+            .position(|preset| preset.id == "iproyal-residential");
+        form.start_from(
+            iproyal.unwrap(),
+            Scheme::Socks4,
+            "alice",
+            "s3cret_session-abc_lifetime-1h",
+            Some("IL".parse().unwrap()),
+        );
+        let account = form.build().unwrap();
+        assert_eq!(account.spec.scheme, form.schemes()[0]);
+        assert_eq!(account.spec.username, "alice");
+        assert_eq!(account.password.expose(), "s3cret");
     }
 
     #[test]

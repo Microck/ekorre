@@ -180,11 +180,16 @@ impl Daemon {
 
     /// Nothing may go on through a proxy that is gone or now stands for another country.
     fn source_changed(&mut self, source: SourceId) -> Response {
-        let serves = match &self.store {
-            Ok(store) => store.countries_of(source),
-            Err(_) => Vec::new(),
+        let known = self.store.as_ref().ok().and_then(|store| {
+            let probe = store.probes().get(&source).cloned();
+            Some((store.source(source)?.clone(), probe))
+        });
+        let is_over = |used: SourceId, country| {
+            let serves = known
+                .as_ref()
+                .is_some_and(|(source, probe)| source.serves(country, probe.as_ref()));
+            used == source && !serves
         };
-        let is_over = |used: SourceId, country| used == source && !serves.contains(&country);
         self.close_leases(|lease| is_over(lease.choice.source, lease.choice.country));
         let is_tunnel_over = match &self.current {
             Some(current) => is_over(current.source, current.country),
@@ -266,7 +271,7 @@ impl Daemon {
             return false;
         };
         let country = choice.country;
-        store.countries_of(choice.source).contains(&country)
+        store.serves(choice.source, country)
             && store.source(choice.source).is_some_and(|source| {
                 store
                     .resolve(source, country, &choice.token)
@@ -321,15 +326,21 @@ impl Daemon {
     fn examine(&self, source: SourceId, country: Option<CountryCode>) -> Result<Subject, IpcError> {
         let store = self.store()?;
         let known = store.source(source).ok_or_else(no_source)?;
+        let any = || "SE".parse().expect("Sweden is a country");
         let (asked, expected) = match known {
+            ProxySource::Static(proxy) if proxy.asks_for_country() => {
+                // The login names one in any case, so the report must say which.
+                let asked = country.or(proxy.own_country()).unwrap_or_else(any);
+                (Some(asked), Some(asked))
+            }
             ProxySource::Static(proxy) => (None, proxy.country),
             ProxySource::Account(account) => {
                 let asked = country.or(account.spec.countries.first().copied());
                 (asked, asked)
             }
         };
-        // A static proxy has the same address for every country.
-        let country = expected.unwrap_or_else(|| "SE".parse().expect("Sweden is a country"));
+        // Any other static proxy has the same address for every country.
+        let country = expected.unwrap_or_else(any);
         Ok(Subject {
             asked,
             expected,

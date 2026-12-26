@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 
 use ekorre_core::{
-    AccountSpec, CountryCode, EndpointTemplate, ProviderTemplate, Scheme, Secret, SessionMode,
-    SessionToken, TemplateError, documented_ports_notice, provider_presets,
+    AccountSpec, CountryCode, EndpointTemplate, ParsedOutcome, ProviderTemplate, Scheme, Secret,
+    SessionMode, SessionToken, SourceId, StaticProxy, TemplateError, UpstreamProxy,
+    documented_ports_notice, parse_list, provider_presets,
 };
 use serde::Deserialize;
 
@@ -253,4 +254,146 @@ fn a_port_notice_appears_only_when_the_provider_lists_ports() {
         documented_ports_notice("Decodo", &[53, 80, 443]).unwrap(),
         "Decodo opens only ports 53, 80 and 443 by default. Mail and some apps may not work."
     );
+}
+
+fn proxy(line: &str) -> UpstreamProxy {
+    match parse_list(line, Scheme::Http).remove(0).outcome {
+        ParsedOutcome::Parsed(proxy) => proxy,
+        other => panic!("{line}: {other:?}"),
+    }
+}
+
+fn preset(id: &str) -> ProviderTemplate {
+    let mut presets = provider_presets().into_iter();
+    presets.find(|preset| preset.id == id).unwrap()
+}
+
+/// Whether the provider picks the country, for the preset whose gateway the line goes to.
+fn is_random(line: &str) -> bool {
+    let proxy = proxy(line);
+    provider_presets()
+        .iter()
+        .any(|preset| preset.picks_country_for(&proxy))
+}
+
+#[test]
+fn a_login_without_a_country_leaves_it_to_the_provider() {
+    for line in [
+        "GATE.decodo.com:9999:alice:s3cret",
+        // Without a login there is nothing to ask with.
+        "gate.decodo.com:10001",
+        "pr.oxylabs.io:7777:customer-alice:s3cret",
+        "geo.iproyal.com:12321:alice:s3cret",
+        "p.webshare.io:80:alice-rotate:s3cret",
+        "socks5://alice:s3cret@brd.superproxy.io:22228",
+    ] {
+        assert!(is_random(line), "{line}");
+    }
+    for line in [
+        // Ekorre asks for the country itself.
+        "gate.decodo.com:10001:alice:s3cret",
+        "gate.decodo.com:7000:user-alice-country-il:s3cret",
+        "gate.decodo.com:7000:user-alice-session-1-country-IL-sessionduration-30:s3cret",
+        "pr.oxylabs.io:7777:customer-alice-cc-IL:s3cret",
+        // This one has it in the password.
+        "geo.iproyal.com:12321:alice:s3cret_country-il_session-1",
+        "p.webshare.io:80:alice-il-rotate:s3cret",
+        // Not a gateway of a preset.
+        "il.decodo.com:30001:alice:s3cret",
+        "203.0.113.7:8080:alice:s3cret",
+    ] {
+        assert!(!is_random(line), "{line}");
+    }
+}
+
+/// The login that a preset makes must lead back to the account, or adding it would decorate twice.
+#[test]
+fn every_preset_can_undo_its_own_login() {
+    let password = Secret::new("s3-cret");
+    for template in provider_presets() {
+        for session in [SessionMode::Rotating, SessionMode::Sticky] {
+            let account = AccountSpec {
+                scheme: template.schemes[0],
+                template: template.clone(),
+                username: "my-name_1".into(),
+                port: None,
+                countries: vec!["IL".parse().unwrap()],
+                session,
+            };
+            let proxy = account
+                .resolve(account.countries[0], &SessionToken::random(), &password)
+                .unwrap();
+            assert!(!template.picks_country_for(&proxy), "{}", template.id);
+            let login = proxy.credentials.unwrap();
+            assert_eq!(template.plain_username(&login.username), "my-name_1");
+            assert_eq!(template.plain_password(login.password.expose()), "s3-cret");
+        }
+    }
+}
+
+#[test]
+fn only_what_the_template_adds_is_taken_from_a_username() {
+    let decodo = preset("decodo-residential");
+    for (pasted, plain) in [
+        ("alice", "alice"),
+        ("alice-smith", "alice-smith"),
+        ("user-alice", "alice"),
+        ("user-alice-session-abc-sessionduration-30", "alice"),
+        ("user-alice-country-il", "alice"),
+        ("alice-user-1", "alice-user-1"),
+        ("", ""),
+    ] {
+        assert_eq!(decodo.plain_username(pasted), plain, "{pasted}");
+    }
+    let webshare = preset("webshare-residential");
+    for (pasted, plain) in [
+        ("alice-rotate", "alice"),
+        ("alice-smith-se-rotate", "alice-smith"),
+        ("alice-smith-1", "alice-smith-1"),
+    ] {
+        assert_eq!(webshare.plain_username(pasted), plain, "{pasted}");
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LineCase {
+    scheme: Scheme,
+    host: String,
+    port: u16,
+    username: Option<String>,
+    /// The country in the login as it was pasted.
+    named: Option<CountryCode>,
+    country: CountryCode,
+    expected: Option<String>,
+}
+
+#[test]
+fn a_pasted_login_asks_for_the_country_or_stays_as_it_is() {
+    let cases: Vec<LineCase> =
+        serde_json::from_str(include_str!("../../../fixtures/line-cases.json")).unwrap();
+    for case in cases {
+        let proxy = StaticProxy {
+            id: SourceId::random(),
+            scheme: case.scheme,
+            host: case.host.clone(),
+            port: case.port,
+            username: case.username.clone(),
+            country: None,
+        };
+        let name = format!("{:?} at {}:{}", case.username, case.host, case.port);
+        assert_eq!(proxy.asks_for_country(), case.expected.is_some(), "{name}");
+        assert_eq!(proxy.own_country(), case.named, "{name}");
+        let password = Secret::new("s3cret");
+        let pasted = proxy.resolve(Some(&password), None);
+        let asking = proxy.resolve(Some(&password), Some(case.country));
+        let wanted = case.expected.or(case.username.clone()).unwrap_or_default();
+        assert_eq!(asking.credentials.as_ref().unwrap().username, wanted);
+        // Nothing else changes, and without a country not even that.
+        assert_eq!((&asking.host, asking.port), (&proxy.host, proxy.port));
+        let secret = &asking.credentials.as_ref().unwrap().password;
+        assert_eq!(secret.expose(), "s3cret");
+        let login = pasted.credentials.unwrap().username;
+        assert_eq!(login, case.username.unwrap_or_default(), "{name}");
+    }
 }

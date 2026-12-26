@@ -3,8 +3,8 @@
 //! for a line that reads in two ways.
 
 use ekorre_core::{
-    CountryCode, ImportError, ImportOutcome, ImportRow, ParsedOutcome, ParsedRow, Scheme, Secret,
-    UpstreamProxy, format_endpoint,
+    CountryCode, ImportError, ImportOutcome, ImportRow, ParsedOutcome, ParsedRow, ProviderTemplate,
+    Scheme, Secret, UpstreamProxy, format_endpoint,
     ipc::{Client, ClientError},
     parse_list, sentence,
 };
@@ -29,7 +29,8 @@ pub struct ImportForm {
     pub text: TextEdit,
     /// For lines that name no scheme.
     pub scheme: Scheme,
-    /// Applies to every proxy in the list.
+    /// The country to ask for where [`Self::asks_for_country`]. For any other proxy it only says
+    /// where that proxy is.
     pub country: Option<CountryCode>,
     /// What core reads in `text`. It holds the passwords, and [`describe`] leaves them out. Call
     /// [`Self::refresh`] after each change.
@@ -69,6 +70,29 @@ impl ImportForm {
             }
         }
         counts
+    }
+
+    /// Whether Ekorre can ask for any country through every proxy in the list.
+    pub fn asks_for_country(&self) -> bool {
+        let mut ready = self.ready().peekable();
+        ready.peek().is_some() && ready.all(UpstreamProxy::asks_for_country)
+    }
+
+    /// Every proxy that a line reads as in exactly one way.
+    fn ready(&self) -> impl Iterator<Item = &UpstreamProxy> {
+        self.rows.iter().filter_map(|row| match &row.outcome {
+            ParsedOutcome::Parsed(proxy) => Some(proxy),
+            ParsedOutcome::Ambiguous { .. } | ParsedOutcome::Invalid { .. } => None,
+        })
+    }
+
+    /// The first line whose country the provider will pick, and which of `presets` that provider is.
+    /// The country of this form cannot change where such a line comes out.
+    pub fn random_country(&self, presets: &[ProviderTemplate]) -> Option<(usize, &UpstreamProxy)> {
+        self.ready().find_map(|proxy| {
+            let is_its = |preset: &ProviderTemplate| preset.picks_country_for(proxy);
+            Some((presets.iter().position(is_its)?, proxy))
+        })
     }
 
     /// The rows to draw, those that need the user first, and how many are left out.

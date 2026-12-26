@@ -16,7 +16,7 @@ use crate::{
     frame::{self, JsonError},
     import::is_host,
     ipc::MAX_MESSAGE_BYTES,
-    template::{ProviderTemplate, TemplateError},
+    template::{ProviderLine, ProviderTemplate, TemplateError, leaves_country_open},
     value::{Credentials, Scheme, Secret, SourceId, UpstreamProxy},
 };
 
@@ -59,7 +59,8 @@ pub struct StaticProxy {
     pub host: String,
     pub port: u16,
     pub username: Option<String>,
-    /// Set by the user. Wins over the observed country.
+    /// Set by the user. Wins over the observed country. If [`Self::asks_for_country`], it is only
+    /// the one to offer first.
     pub country: Option<CountryCode>,
 }
 
@@ -312,16 +313,50 @@ impl ProxySource {
 }
 
 impl StaticProxy {
-    /// The form that `ekorre-net` dials. `password` comes from the secret store.
-    pub fn resolve(&self, password: Option<&Secret>) -> UpstreamProxy {
+    fn line(&self) -> Option<ProviderLine<'_>> {
+        ProviderLine::read(self.scheme, &self.host, self.port, self.username.as_deref())
+    }
+
+    /// Whether [`Self::resolve`] can ask the provider for any country.
+    pub fn asks_for_country(&self) -> bool {
+        self.line().is_some()
+    }
+
+    /// The country that the user set, or else the one in a login that Ekorre understands.
+    pub fn own_country(&self) -> Option<CountryCode> {
+        self.country
+            .or_else(|| self.line().and_then(|line| line.country))
+    }
+
+    /// Whether the provider picks the country, whatever the user set.
+    pub fn leaves_country_open(&self) -> bool {
+        leaves_country_open(
+            self.scheme,
+            &self.host,
+            self.port,
+            self.username.as_deref(),
+            None,
+        )
+    }
+
+    /// The form that `ekorre-net` dials. `password` comes from the secret store. The login asks for
+    /// `country` where the provider is known to take that. Without a country, or for any other
+    /// login, it is what the user pasted.
+    pub fn resolve(
+        &self,
+        password: Option<&Secret>,
+        country: Option<CountryCode>,
+    ) -> UpstreamProxy {
+        let asking = country.and_then(|country| Some(self.line()?.username_for(country)));
+        let username = asking.or_else(|| self.username.clone());
         let password = password.cloned().unwrap_or_else(|| Secret::new(""));
-        let has_login = self.username.is_some() || !password.expose().is_empty();
+        let has_login = username.is_some() || !password.expose().is_empty();
         UpstreamProxy {
             scheme: self.scheme,
             host: self.host.clone(),
             port: self.port,
             credentials: has_login.then(|| Credentials {
-                username: self.username.clone().unwrap_or_default(),
+                username: username.unwrap_or_default(),
                 password,
             }),
         }

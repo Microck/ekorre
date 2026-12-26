@@ -31,7 +31,7 @@ function show(next: View): void {
   showSquirrel(next.situation);
   showHome(next);
   showList(next);
-  void showMap(connectChoice(next)?.country ?? null);
+  void showMap(headline(next).country);
 }
 
 // The main view

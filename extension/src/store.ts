@@ -6,14 +6,17 @@ import { isCountryCode } from "./shared/countries.ts";
 import type { CountryCode } from "./shared/countries.ts";
 import { isHost, parseList, proxyKey } from "./shared/import.ts";
 import type { ParsedRow } from "./shared/import.ts";
-import { TemplateError, resolveAccount, validateAccount } from "./shared/template.ts";
+import { TemplateError, readProviderLine, resolveAccount, validateAccount } from "./shared/template.ts";
 import type { EndpointTemplate, ProviderAccount, ProviderTemplate } from "./shared/template.ts";
 import { SCHEMES } from "./shared/value.ts";
 import type { Credentials, Scheme, UpstreamProxy } from "./shared/value.ts";
 
 export interface OwnProxy extends UpstreamProxy {
   readonly id: string;
-  /** Set by the user. Without a probe there is no other way to know it. */
+  /**
+   * Set by the user. Without a probe there is no other way to know it. Where Ekorre can ask the
+   * provider for a country, it is only the one to offer first.
+   */
   readonly country: CountryCode | null;
 }
 
@@ -93,7 +96,8 @@ export function resolveChoice(
 ): UpstreamProxy | Extract<Prepared, { problem: string }> {
   const proxy = saved.proxies.find(({ id }) => id === choice.source);
   if (proxy) {
-    return proxy;
+    const line = choice.country && readProviderLine(proxy);
+    return line && choice.country ? line.ask(choice.country) : proxy;
   }
   const account = saved.accounts.find(({ id }) => id === choice.source);
   const { country } = choice;

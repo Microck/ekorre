@@ -39,7 +39,7 @@ pub use observe::{
 };
 pub use template::{
     BadSessionToken, EndpointTemplate, ProviderTemplate, SessionToken, TemplateError,
-    documented_ports_notice, provider_presets,
+    documented_ports_notice, provider_presets, random_country_notice,
 };
 pub use usage::{ByteCount, Month, MonthlyUsage, Usage, UsageLedger, format_bytes};
 pub use value::{Credentials, Scheme, Secret, SourceId, UnixMillis, UpstreamProxy, sentence};
