@@ -248,6 +248,11 @@ impl Client {
         ask!(self, Request::OpenLease { country }, Response::Lease { lease } => lease)
     }
 
+    /// The version of the newest release.
+    pub fn check_for_update(&self) -> Result<String, ClientError> {
+        ask!(self, Request::CheckForUpdate, Response::LatestRelease { version } => version)
+    }
+
     pub fn close_lease(&self, lease: Uuid) -> Result<(), ClientError> {
         ask!(self, Request::CloseLease { lease }, Response::Done => ())
     }

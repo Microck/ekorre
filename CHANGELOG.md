@@ -3,6 +3,12 @@
 All notable changes to Ekorre are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Update check:** While connected, Ekorre looks for a newer release once a day, only through your proxy. The tray menu and **Settings**, **About** link to the download. You install it yourself, and you can turn the check off.
+
 ## [0.1.2] - 2026-12-25
 
 ### Changed

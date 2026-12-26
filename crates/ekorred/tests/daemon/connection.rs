@@ -7,7 +7,7 @@ use ekorre_core::{
 };
 use ekorre_net::{
     FirewallPolicy, PlatformEvent,
-    testing::{Call, ProxyKind, TestPlatform, TestProxy, echo_server},
+    testing::{Call, ProxyKind, TestPlatform, TestProxy, echo_server, release_service},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -758,4 +758,93 @@ async fn disconnecting_during_a_lookup_still_unpins_the_resolver() {
         }
     })
     .await;
+}
+
+const RELEASES: &str = "github.com:443";
+
+fn update_checks(proxy: &TestProxy) -> usize {
+    let requests = proxy.requests();
+    requests.iter().filter(|to| *to == RELEASES).count()
+}
+
+/// The name reaches the proxy unresolved, and the firewall and the routes stay as they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_for_an_update_goes_through_the_proxy_of_the_tunnel() {
+    for mode in [Mode::Tunnel, Mode::SystemProxy] {
+        let daemon = Daemon::start().await;
+        let mut session = daemon.connect();
+        let proxy = proxy(ProxyKind::Socks5, SWEDEN).await;
+        proxy.route(RELEASES, release_service("0.10.2").await);
+        session.add(&proxy, "SE");
+        session.change_settings(|settings| settings.mode = mode);
+        connect(&session, "SE");
+        session.connected().await;
+
+        let before = daemon.platform.calls().len();
+        let version = "0.10.2".to_owned();
+        assert_eq!(
+            session.ask(Request::CheckForUpdate),
+            Response::LatestRelease { version }
+        );
+        assert_eq!(update_checks(&proxy), 1);
+        assert_eq!(daemon.platform.calls()[before..], [], "{mode:?}");
+    }
+}
+
+/// Neither the user's own address nor a way around the block may serve an update check.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_checks_for_an_update_without_a_connection() {
+    let daemon = Daemon::start().await;
+    let mut session = daemon.connect();
+    let proxy = proxy(ProxyKind::Http, SWEDEN).await;
+    proxy.route(RELEASES, release_service("0.10.2").await);
+    session.add(&proxy, "SE");
+    let assert_refused = |session: &Session, when: &str| {
+        let error = session.refusal(Request::CheckForUpdate);
+        assert_eq!(error.code, ErrorCode::InvalidRequest, "{when}");
+    };
+    assert_refused(&session, "disconnected");
+
+    proxy.reject_logins();
+    connect(&session, "SE");
+    session.blocked().await;
+    assert_refused(&session, "blocked");
+    assert_eq!(update_checks(&proxy), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_for_an_update_ends_with_the_connection() {
+    let daemon = Daemon::start().await;
+    let mut session = daemon.connect();
+    let proxy = proxy(ProxyKind::Http, SWEDEN).await;
+    proxy.ignore(RELEASES);
+    session.add(&proxy, "SE");
+    connect(&session, "SE");
+    session.connected().await;
+
+    let other = daemon.connect();
+    let check = tokio::task::spawn_blocking(move || other.client.check_for_update());
+    within(async {
+        while update_checks(&proxy) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    session.ask(Request::Disconnect);
+    let error = within(check).await.unwrap().unwrap_err();
+    assert_eq!(error.to_string(), "The connection changed. Try again.");
+}
+
+/// GitHub can be out of reach while everything else works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_check_for_an_update_leaves_the_connection_alone() {
+    let daemon = Daemon::start().await;
+    let mut session = daemon.connect();
+    let proxy = proxy(ProxyKind::Http, SWEDEN).await;
+    session.add(&proxy, "SE");
+    connect(&session, "SE");
+    let connected = session.connected().await;
+    let error = session.refusal(Request::CheckForUpdate);
+    assert_eq!(error.message, "GitHub gave no answer through your proxy.");
+    assert_eq!(session.status(), connected);
 }

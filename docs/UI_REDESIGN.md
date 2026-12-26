@@ -474,7 +474,7 @@ Sections in this order: Provider (radio rows, with "Another provider" last), Log
 | Network | Block when disconnected, Allow the local network: switches |
 | No heading | Data, Exit check, Browser extension, Configuration file, About: rows that open a page |
 
-The last group moves the forms off the main list, as Mullvad does. Each page keeps the controls and words it has now. About also holds the limits and the DB-IP credit. "Data" shows this month's use as its value.
+The last group moves the forms off the main list, as Mullvad does. Each page keeps the controls and words it has now. About also holds the update check, the limits and the DB-IP credit. "Data" shows this month's use as its value.
 
 The address ranges for the local network move to a second paragraph inside the same row.
 

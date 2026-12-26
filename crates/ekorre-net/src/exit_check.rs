@@ -5,7 +5,7 @@ use std::{io, net::IpAddr, time::Duration};
 use ekorre_core::{CheckUrl, UpstreamFailure, UpstreamProxy, parse_exit_ip};
 use rustls::pki_types::ServerName;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     time::timeout,
 };
 
@@ -47,6 +47,25 @@ impl Connector {
     }
 
     async fn fetch(&self, stream: ProxiedStream, url: &CheckUrl) -> io::Result<Option<IpAddr>> {
+        let (head, mut reply) = self.request(stream, url).await?;
+        if http::status_of(&head) != Some(200) {
+            return Ok(None);
+        }
+        let mut body = String::new();
+        let read = reply.read_to_string(&mut body).await;
+        // Many servers close without the TLS goodbye. The address still arrived in full.
+        if read.is_err() && body.is_empty() {
+            read?;
+        }
+        Ok(parse_exit_ip(&body))
+    }
+
+    /// Asks for `url` over `stream`. Returns the head of the answer, and the body to read.
+    pub(crate) async fn request(
+        &self,
+        stream: ProxiedStream,
+        url: &CheckUrl,
+    ) -> io::Result<(Vec<u8>, impl AsyncRead + Unpin + use<>)> {
         let name = ServerName::try_from(url.host().to_owned()).map_err(io::Error::other)?;
         let mut stream = self.tls().connect(name, stream).await?;
         // The usual port goes without saying, and some servers know their name only without it.
@@ -62,15 +81,6 @@ impl Connector {
         stream.flush().await?;
         let mut reply = BufReader::new(stream.take(MAX_REPLY_BYTES));
         let head = http::read_head(&mut reply).await?;
-        if http::status_of(&head) != Some(200) {
-            return Ok(None);
-        }
-        let mut body = String::new();
-        let read = reply.read_to_string(&mut body).await;
-        // Many servers close without the TLS goodbye. The address still arrived in full.
-        if read.is_err() && body.is_empty() {
-            read?;
-        }
-        Ok(parse_exit_ip(&body))
+        Ok((head, reply))
     }
 }

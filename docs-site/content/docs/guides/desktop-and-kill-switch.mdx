@@ -110,6 +110,14 @@ Under **Settings** -> **Network**:
 - **Block when disconnected** (`ekorre settings --block-when-disconnected on`) keeps the firewall blocking all internet traffic even after you click **Disconnect**, and enables boot-time blocking on Linux and Windows (macOS has no pre-daemon boot block). This option requires `tunnel` mode.
 - **Allow local network** (`ekorre settings --lan on|off`, enabled by default) allows direct traffic to RFC 1918, link-local, and multicast ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `224.0.0.0/4`, `255.255.255.255`, `fe80::/10`, `fc00::/7`, `ff02::/16`). Reach local printers and shared folders by IP address because ports 53 and 853 are rejected before the LAN rules to stop DNS leaks to your router.
 
+## Check for updates
+
+While Ekorre is connected, the desktop window looks for a newer release once a day. The request goes only through your proxy and uses about 10 KB of its data. If you are disconnected or blocked, Ekorre does not check.
+
+When there is a newer release, the tray menu shows **Download Ekorre** with its version, and **Settings** -> **About** shows **Download**. Both open the release page in your browser. Ekorre never downloads or installs an update by itself.
+
+Under **Settings** -> **About**, click **Check now** to check at once, or turn off **Check for updates** to stop the daily check.
+
 ## Get back online
 
 Use the recovery action that matches the state shown in `ekorre-ui` or `ekorre status`:

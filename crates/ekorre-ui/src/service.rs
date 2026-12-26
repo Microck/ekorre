@@ -65,6 +65,7 @@ pub enum Task {
     ReadConfig,
     ImportConfig,
     BrowserLink,
+    CheckForUpdate,
     Setup(Change),
 }
 
@@ -95,6 +96,8 @@ pub enum Reply {
     ConfigRead(Box<ConfigExport>),
     /// What `ekorre-nmh` printed.
     BrowserLink(String),
+    /// The version of the newest release.
+    LatestRelease(String),
     Setup(Outcome),
 }
 

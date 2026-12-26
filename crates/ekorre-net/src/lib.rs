@@ -23,6 +23,7 @@ mod socks5;
 #[cfg(feature = "testing")]
 #[path = "../tests/support/mod.rs"]
 pub mod testing;
+mod update_check;
 
 pub use connector::{
     ConnectError, Connector, ProxiedStream, ProxiedUdp, Report, Scope, Target, platform_tls,

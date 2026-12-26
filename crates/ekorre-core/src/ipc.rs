@@ -115,6 +115,8 @@ pub enum Request {
     CloseLease {
         lease: Uuid,
     },
+    /// Asks GitHub for the newest release, through the proxy of the tunnel. Refused unless connected.
+    CheckForUpdate,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -157,6 +159,10 @@ pub enum Response {
     },
     Lease {
         lease: Lease,
+    },
+    /// Three numbers, such as "0.1.2". It can be the version that is installed.
+    LatestRelease {
+        version: String,
     },
 }
 

@@ -452,11 +452,7 @@ fn web_link(key: &'static str, label: &str, style: TextStyle, url: String) -> El
         .items_center()
         .self_start()
         .radius(t.radius.control)
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            if tx.open_url(&url).is_err() {
-                s.fail(format!("Could not open browser. Visit {url}"), tx);
-            }
-        })
+        .on_press(move |s: &mut State, tx: &mut Tx| s.visit(&url, tx))
         .child(
             text(label.to_owned())
                 .font(style)
