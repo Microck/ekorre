@@ -204,6 +204,8 @@ mod linux {
         // Shows that the counter works and that the site is reachable without Ekorre.
         direct(SITE)?;
         direct(SITE6)?;
+        let direct_path = benchmark(dial(at(SITE, 443))?)?;
+        let proxy_path = benchmark(socks_stream()?)?;
         let leaks_before = ask_world(folder, "leaks")?.parse()?;
         ensure(leaks_before > 0, "the counter saw nothing")?;
         let resolv_conf = fs::read_to_string("/etc/resolv.conf")?;
@@ -227,7 +229,81 @@ mod linux {
             }
         }
         let _ = lab.daemon.kill();
-        result
+        let tunnel = result?;
+        let report = serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "privacy_passed": true,
+            "direct": direct_path, "socks5": proxy_path, "tunnel": tunnel,
+        });
+        fs::write(
+            folder.join("network-results.json"),
+            serde_json::to_string_pretty(&report)?,
+        )?;
+        println!("{report}");
+        Ok(())
+    }
+
+    // Use the fixture directly for the middle baseline, without the daemon or TUN.
+    fn socks_stream() -> Result<TcpStream> {
+        let mut stream = dial(at(PROXY, 1080))?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.write_all(&[5, 1, 2])?;
+        let mut reply = [0; 2];
+        stream.read_exact(&mut reply)?;
+        ensure(reply == [5, 2], "SOCKS5 method refused")?;
+        stream.write_all(b"\x01\x05alice\x09s3cret-pw")?;
+        stream.read_exact(&mut reply)?;
+        ensure(reply == [1, 0], "SOCKS5 login refused")?;
+        stream.write_all(&[5, 1, 0, 1])?;
+        stream.write_all(&SITE.parse::<std::net::Ipv4Addr>()?.octets())?;
+        stream.write_all(&443_u16.to_be_bytes())?;
+        let mut connected = [0; 10];
+        stream.read_exact(&mut connected)?;
+        ensure(connected[..4] == [5, 0, 0, 1], "SOCKS5 connect failed")?;
+        Ok(stream)
+    }
+
+    #[derive(serde::Serialize)]
+    struct Measurements {
+        median_us: f64,
+        p95_us: f64,
+        echo_mbps: f64,
+    }
+
+    fn benchmark(mut stream: TcpStream) -> Result<Measurements> {
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        let mut times = [Duration::ZERO; 101];
+        for (i, time) in times.iter_mut().enumerate() {
+            let mut received = [0];
+            let start = Instant::now();
+            stream.write_all(&[i as u8])?;
+            stream.read_exact(&mut received)?;
+            *time = start.elapsed();
+            ensure(received == [i as u8], "incorrect echo")?;
+        }
+        // Exclude the first exchange, which can include a lazy tunnel handshake.
+        times[1..].sort_unstable();
+        // Drain the echo while writing so socket buffers and delayed ACKs do not
+        // turn a stream measurement into a series of stop-and-wait transfers.
+        let data = vec![0x5a; 4 * 1024 * 1024];
+        let mut received = vec![0; data.len()];
+        let mut writer = &stream;
+        let mut reader = &stream;
+        let start = Instant::now();
+        std::thread::scope(|scope| -> io::Result<()> {
+            let send = scope.spawn(|| writer.write_all(&data));
+            reader.read_exact(&mut received)?;
+            send.join().expect("writer panicked")
+        })?;
+        let seconds = start.elapsed().as_secs_f64();
+        ensure(received == data, "incorrect bulk echo")?;
+        Ok(Measurements {
+            median_us: (times[50] + times[51]).as_secs_f64() * 500_000.,
+            p95_us: times[95].as_secs_f64() * 1_000_000.,
+            echo_mbps: (data.len() * 8) as f64 / seconds / 1e6,
+        })
     }
 
     /// Sends a line and reads it back. A timeout is an error as well.
@@ -317,7 +393,7 @@ mod linux {
     }
 
     impl Lab {
-        fn run(&mut self, resolv_conf: &str) -> Result {
+        fn run(&mut self, resolv_conf: &str) -> Result<Measurements> {
             let swedish = self.add_proxy("socks5://alice:s3cret-pw@proxy.test:1080", "SE")?;
             self.add_proxy("http://alice:s3cret-pw@proxy.test:8080", "DE")?;
             self.change_settings(|settings| {
@@ -358,6 +434,7 @@ mod linux {
             ensure(answer == "QUESTION", format!("got {answer:?}"))?;
             passed("UDP goes through a proxy that carries it");
 
+            let tunnel = benchmark(dial(at(SITE, 443))?)?;
             self.nothing_gets_past()?;
             echo(
                 from_the_card(at(PROXY, 1080), Some(MARK))
@@ -373,7 +450,8 @@ mod linux {
             self.killed_daemon()?;
             self.lost_proxy()?;
             self.disconnected(resolv_conf)?;
-            self.boot_rules_and_reset()
+            self.boot_rules_and_reset()?;
+            Ok(tunnel)
         }
 
         /// Every way around the tunnel, and then the count of packets outside.

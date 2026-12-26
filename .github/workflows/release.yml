@@ -87,8 +87,19 @@ jobs:
         run: scripts/fetch-geoip.sh
       - name: Build release binaries
         run: cargo build --release --locked -p ekorred -p ekorre-cli -p ekorre-nmh -p ekorre-ui
+      - name: Check privacy and benchmark the release daemon
+        if: matrix.arch == 'amd64'
+        env:
+          EKORRE_DAEMON: target/release/ekorred
+        run: |
+          sudo apt-get install -y --no-install-recommends nftables
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          scripts/test-netns.sh network-results.json
       - name: Package .tar.xz and .deb
         run: packaging/linux/package.sh "${{ needs.verify-version.outputs.version }}" "${{ matrix.arch }}"
+      - name: Include the report with the tested binaries
+        if: matrix.arch == 'amd64'
+        run: mv network-results.json dist/linux/
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux-${{ matrix.arch }}
@@ -269,6 +280,12 @@ jobs:
           path: dist
       - name: Source archive, checksums, and package manifests
         run: |
+          jq -e --arg version "$VERSION" '
+            .version == $version and .privacy_passed == true and
+            all(.direct, .socks5, .tunnel;
+              all(.median_us, .p95_us, .echo_mbps; type == "number" and . > 0) and
+              .p95_us >= .median_us)
+          ' dist/network-results.json
           git archive --format=tar.gz --prefix="ekorre-${VERSION}/" --output="dist/ekorre-${VERSION}-source.tar.gz" HEAD
           (cd dist && sha256sum -- * > SHA256SUMS.txt)
           sum() { awk -v f="$1" '$2 == f { print $1 }' dist/SHA256SUMS.txt; }
