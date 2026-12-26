@@ -147,12 +147,42 @@ fn warnings(online: &Snapshot, banner: &Banner) -> Vec<String> {
 
 fn canvas(s: &State, banner: &Banner) -> El {
     let t = theme();
+    let shown = s.maps.shown();
+    // The map of another country comes a moment later. The pin waits for it, because until then it
+    // would stand on the wrong one.
+    let place = shown.map_or(banner.place, |(country, _)| country);
+    let colors = t
+        .status(banner.look)
+        .filter(|_| banner.place.is_some_and(has_pin));
+    let pin = colors
+        .zip(place)
+        .map(|(colors, place)| pin(s, banner, colors, place));
+    let is_searching = matches!(s.daemon, Daemon::Starting) || s.is_setting_up();
+    let searching = (is_searching && pin.is_none()).then(|| {
+        el().key("search")
+            .absolute_frac(0.5, 0.0)
+            .offset(-t.size.pin / 2.0, DISC_Y - t.size.pin / 2.0)
+            .child(searching(s))
+    });
+    landscape(s, 0.0, PIN_Y)
+        .clip_corners([0.0; 4])
+        .children(
+            super::scope::shortcut(s, Page::Scope, "open-scope")
+                .map(|chip| chip.absolute(12.0, 12.0)),
+        )
+        .children(pin)
+        .children(searching)
+        .child(panel(s, banner))
+}
+
+pub(super) fn landscape(s: &State, fraction: f32, offset: f32) -> El {
+    let t = theme();
     let ocean = t.ocean;
     let shown = s.maps.shown();
     let map = shown.map(|(_, map)| {
         el().key("map")
-            .absolute_frac(0.5, 0.0)
-            .offset(-MAP_SIZE / 2.0, PIN_Y - MAP_SIZE / 2.0)
+            .absolute_frac(0.5, fraction)
+            .offset(-MAP_SIZE / 2.0, offset - MAP_SIZE / 2.0)
             .size(MAP_SIZE, MAP_SIZE)
             .a11y_hidden()
             // The same country in the colour of another state does not fade: that colour is news.
@@ -192,33 +222,13 @@ fn canvas(s: &State, banner: &Banner) -> El {
             ],
         )
         .a11y_hidden();
-    // The map of another country comes a moment later. The pin waits for it, because until then it
-    // would stand on the wrong one.
-    let place = shown.map_or(banner.place, |(country, _)| country);
-    let colors = t
-        .status(banner.look)
-        .filter(|_| banner.place.is_some_and(has_pin));
-    let pin = colors
-        .zip(place)
-        .map(|(colors, place)| pin(s, banner, colors, place));
-    let is_searching = matches!(s.daemon, Daemon::Starting) || s.is_setting_up();
-    let searching = (is_searching && pin.is_none()).then(|| {
-        el().key("search")
-            .absolute_frac(0.5, 0.0)
-            .offset(-t.size.pin / 2.0, DISC_Y - t.size.pin / 2.0)
-            .child(searching(s))
-    });
     el().key("canvas")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .clip_corners([0.0; 4])
         .fill(ocean)
         .children(map)
         .child(vignette)
-        .children(pin)
-        .children(searching)
-        .child(panel(s, banner))
 }
 
 /// The squirrel on its country, in a ring with the colour of the state.
@@ -684,17 +694,6 @@ fn buttons(s: &State, banner: &Banner) -> Vec<El> {
     let is_waiting = s.is_waiting();
     let line = |key: &'static str| row().key(key).w_full();
     let mut rows = Vec::new();
-    if super::scope::available(s) {
-        let label = if s.launches.is_empty() {
-            "Apps and isolated windows".to_owned()
-        } else {
-            format!("App routes ({})", s.launches.len())
-        };
-        rows.push(
-            button("open-scope", &label, Kind::Secondary, !is_waiting)
-                .on_press(|s: &mut State, tx: &mut Tx| s.open(Page::Scope, tx)),
-        );
-    }
     rows.extend(banner.switch_row.map(|row| match row {
         SwitchRow::Switch => line("switch-row").child(switch_country()),
         SwitchRow::SwitchOrReconnect(country) => {

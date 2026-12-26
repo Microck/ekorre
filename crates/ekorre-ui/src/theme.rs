@@ -512,6 +512,7 @@ icons! {
     MINIMIZE = "minimize";
     PASTE = "paste";
     PROXIES = "proxies";
+    PLUS = "plus";
     REFRESH = "refresh";
     RING_QUARTER = "ring-quarter";
     RING_SPARK = "ring-spark";

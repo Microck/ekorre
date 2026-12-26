@@ -24,6 +24,7 @@ use crate::{
     account::AccountForm,
     banner::{Action, Banner, Problem, SIGN_IN_MINUTES, deadline},
     import::{ImportForm, proxies},
+    launch::Browser,
     map::Maps,
     service::{BrowserCommand, Inventory, Reply, Service, Snapshot, Task, Update, spawn},
     setup::{Change, Outcome, Setup},
@@ -73,6 +74,8 @@ pub enum Page {
     Configuration,
     Service,
     Scope,
+    Routes,
+    OtherApp,
     About,
 }
 
@@ -180,8 +183,13 @@ pub enum Travel {
 }
 
 pub struct State {
+    pub browsers: Vec<Browser>,
+    pub can_pick_window: bool,
+    pub window_browser: Option<Browser>,
+    pub route_offset: usize,
     pub launch_country: Option<CountryCode>,
     pub executable: Option<PathBuf>,
+    pub picking_window: Option<Arc<()>>,
     pub launches: Vec<(uuid::Uuid, CountryCode, String)>,
     pub service: Service,
     pub daemon: Daemon,
@@ -227,6 +235,7 @@ pub struct State {
     heads: [Image; 2],
     mask: Image,
     logos: [Image; 2],
+    pub browser_icons: [Image; 4],
     /// What happens to a scene that moves, and when.
     #[cfg(any(test, debug_assertions))]
     pub story: crate::scenes::Story,
@@ -260,8 +269,13 @@ impl State {
             details_open: false,
             opened: BTreeSet::new(),
             chosen: None,
+            browsers: Vec::new(),
+            can_pick_window: false,
+            window_browser: None,
+            route_offset: 0,
             launch_country: None,
             executable: None,
+            picking_window: None,
             launches: Vec::new(),
             recent,
             price,
@@ -293,6 +307,7 @@ impl State {
             maps: Maps::new(waker),
             heads: Logo::ALL.map(|logo| draw(logo.head(), HEAD_SIZE)),
             mask: draw(MASK, HEAD_SIZE),
+            browser_icons: Browser::ALL.map(|b| draw(b.art(), 24.0)),
             logos: Logo::ALL.map(|logo| draw(logo.svg(), LOGO_SIZE)),
             #[cfg(any(test, debug_assertions))]
             story: &[],
@@ -340,7 +355,24 @@ impl State {
                     banner
                 }
             }
-            Daemon::Online(snapshot) => Banner::online(&snapshot.status, self.target(), self.now),
+            Daemon::Online(snapshot) => {
+                let mut banner = Banner::online(&snapshot.status, self.target(), self.now);
+                if !self.launches.is_empty()
+                    && matches!(
+                        snapshot.status.state,
+                        TunnelState::Disconnected {
+                            blocking: false,
+                            resume: None
+                        }
+                    )
+                {
+                    banner.lines = vec![
+                        "Only separate windows have routes. Other apps connect directly."
+                            .to_owned(),
+                    ];
+                }
+                banner
+            }
         }
     }
 
@@ -382,8 +414,17 @@ impl State {
     /// Asks for the map that belongs to what the main view shows. Returns true when the map on
     /// screen changed.
     pub fn draw_map(&mut self) -> bool {
+        if self.page() == Some(Page::Scope) {
+            return self.maps.show(self.window_country(), Look::Disconnected);
+        }
         let Banner { place, look, .. } = self.banner();
         self.maps.show(place, look)
+    }
+
+    pub fn window_country(&self) -> Option<CountryCode> {
+        let countries = &self.inventory()?.countries;
+        self.launch_country
+            .filter(|country| countries.iter().any(|e| e.country == Some(*country)))
     }
 
     pub fn source(&self, id: SourceId) -> Option<&SourceView> {
@@ -447,6 +488,11 @@ impl State {
             }
             Update::Reply(task, result) => {
                 self.busy.retain(|busy| *busy != task);
+                if task == Task::PickWindow
+                    && (self.picking_window.take().is_none() || self.page() != Some(Page::OtherApp))
+                {
+                    return;
+                }
                 match result {
                     // Most checks start by themselves, so a failure shows only on their page.
                     Err(message) if task == Task::CheckForUpdate => {
@@ -530,6 +576,7 @@ impl State {
 
     fn finish(&mut self, task: &Task, reply: Reply, tx: &mut Tx) {
         match (task, reply) {
+            (Task::PickWindow, Reply::PickedWindow(Some(path))) => self.select_program(path, tx),
             (_, Reply::Launched(id, country, name)) => self.launches.push((id, country, name)),
             (Task::Import, Reply::Imported(rows)) => {
                 let saved = rows
@@ -859,13 +906,67 @@ impl State {
         match page {
             Page::Settings | Page::Data | Page::ExitCheck => self.load_settings(None),
             Page::Countries => self.opened.clear(),
+            Page::Scope => {
+                self.launch_country = self.launch_country.or_else(|| self.target());
+                if !self
+                    .window_browser
+                    .is_some_and(|b| self.browsers.contains(&b))
+                {
+                    self.window_browser = self.browsers.first().copied();
+                }
+            }
+            Page::Routes => self.route_offset = 0,
             _ => {}
         }
         self.pages.push(page);
         tx.focus("back", tx.by_keys());
     }
 
+    pub fn select_program(&mut self, path: PathBuf, tx: &mut Tx) {
+        self.executable = None;
+        let stem = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        let kind = match stem.as_str() {
+            "chrome" | "google-chrome" | "google-chrome-stable" => Some(Browser::Chrome),
+            "msedge" | "microsoft-edge" | "microsoft-edge-stable" => Some(Browser::Edge),
+            "chromium" | "chromium-browser" => Some(Browser::Chromium),
+            "firefox" | "firefox-esr" => Some(Browser::Firefox),
+            _ => None,
+        };
+        if let Some(browser) = kind {
+            if self.browsers.contains(&browser) {
+                self.window_browser = Some(browser);
+                self.back(tx);
+                self.tell(
+                    "The original window keeps its connection. Open starts a new profile.".into(),
+                    tx,
+                );
+            } else {
+                self.fail(
+                    "This browser is unavailable for isolated launches.".into(),
+                    tx,
+                );
+            }
+        } else if path.is_absolute()
+            && path.to_str().is_some_and(|s| {
+                !s.chars().any(|c| {
+                    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                })
+            })
+        {
+            self.executable = Some(path);
+        } else {
+            self.fail("Choose a program with a readable path.".into(), tx);
+        }
+    }
+
     pub fn back(&mut self, tx: &mut Tx) {
+        if self.picking_window.take().is_some() {
+            return;
+        }
         tx.instant();
         self.travel = (!tx.by_keys()).then_some(Travel::Out);
         self.cue = None;
@@ -892,6 +993,8 @@ impl State {
             Some(Page::Configuration) => "open-configuration".to_owned(),
             Some(Page::Service) => "open-service".to_owned(),
             Some(Page::Scope) => "open-scope".to_owned(),
+            Some(Page::Routes) => "open-routes".to_owned(),
+            Some(Page::OtherApp) => "other-app".to_owned(),
             Some(Page::About) => "open-about".to_owned(),
             None => return,
         };
@@ -1227,6 +1330,7 @@ fn count_down(state: &mut State, tx: &mut Tx) -> bool {
 /// The outcome first. The reason follows it.
 fn failed(task: &Task) -> &'static str {
     match task {
+        Task::PickWindow => "Could not identify that window.",
         Task::Launch => "Could not launch.",
         Task::Connect => "Could not connect.",
         Task::Disconnect => "Could not disconnect.",

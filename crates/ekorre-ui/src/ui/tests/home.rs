@@ -7,6 +7,7 @@ use crate::tray;
 fn picking_an_app_country_leaves_the_device_disconnected() {
     let mut window = open("disconnected", NORMAL);
     let device = window.state.chosen;
+    window.click("open-settings");
     window.click("open-scope");
     window.click("open-pick");
     window.click("pick-SE");
@@ -15,6 +16,8 @@ fn picking_an_app_country_leaves_the_device_disconnected() {
     assert_eq!(window.state.chosen, device);
     assert!(window.state.busy.is_empty());
     window.click("chromium");
+    assert!(!window.state.is_busy(&Task::Launch));
+    window.click("launch-browser");
     assert!(window.state.is_busy(&Task::Launch));
     assert!(!window.state.is_busy(&Task::Connect));
     assert!(open("connected", NORMAL).find("open-scope").is_none());
@@ -607,4 +610,134 @@ fn the_window_buttons_fit_in_the_smallest_header() {
             "minimize at {x} is {width} wide"
         );
     }
+}
+
+#[test]
+fn separate_windows_keep_the_launch_controls_in_reach() {
+    for size in [NARROW, NORMAL] {
+        for scene in [
+            "scope",
+            "scope-worst",
+            "scope-all",
+            "scope-many",
+            "scope-error",
+        ] {
+            let mut w = open(scene, size);
+            if scene == "scope-all" {
+                wait_for_map(&mut w);
+                let [x, y, width, height] = element(&w, "window-pin").rect;
+                assert_eq!(x + width / 2., size.0 / 2.);
+                assert!(y + height <= element(&w, "window-panel").rect[1]);
+            }
+            let [x, y, width, height] = element(&w, "launch-browser").rect;
+            assert!(
+                x >= 0. && x + width <= size.0 && y + height <= size.1,
+                "{scene}: {x} {y} {width} {height}"
+            );
+            if !w.state.launches.is_empty() {
+                let [_, top, _, h] = element(&w, "open-routes").rect;
+                assert!(top + h <= element(&w, "open-pick").rect[1], "{scene}");
+            }
+        }
+    }
+}
+
+#[test]
+fn launch_selection_stays_put_until_failure_then_allows_retry() {
+    let mut w = open("scope-busy", NARROW);
+    let initial = w.state.window_browser;
+    w.click("chromium");
+    w.click("open-pick");
+    assert_eq!(w.state.window_browser, initial);
+    assert_eq!(w.state.page(), Some(Page::Scope));
+    apply(
+        &mut w,
+        Update::Reply(Task::Launch, Err("Could not start".into())),
+    );
+    w.click("chromium");
+    assert_ne!(w.state.window_browser, initial);
+    w.click("launch-browser");
+    assert!(w.state.is_busy(&Task::Launch));
+}
+
+#[test]
+fn losing_a_country_does_not_launch_a_different_route() {
+    let mut w = open("scope-worst", NORMAL);
+    let mut inventory = w.state.inventory().unwrap().clone();
+    inventory
+        .countries
+        .retain(|entry| entry.country != w.state.launch_country);
+    apply(&mut w, Update::Inventory(Ok(inventory)));
+    assert_eq!(w.state.window_country(), None);
+    w.click("launch-browser");
+    assert!(!w.state.is_busy(&Task::Launch));
+    apply(&mut w, Update::Inventory(Ok(Inventory::default())));
+    w.click("open-routes");
+    assert_eq!(w.state.page(), Some(Page::Routes));
+}
+
+#[test]
+fn route_list_handles_processes_exiting_on_the_next_page() {
+    let mut w = open("scope-many", NARROW);
+    w.click("open-routes");
+    w.click("next-routes");
+    assert_eq!(w.state.route_offset, 12);
+    w.click("previous-routes");
+    assert_eq!(w.state.route_offset, 0);
+    w.click("next-routes");
+    w.update(|s, _| s.launches.truncate(1));
+    w.frame(0.);
+    assert!(w.find("next-routes").is_none());
+    assert!(
+        w.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Firefox"))
+    );
+    let mut home = open("home-routes", NARROW);
+    assert!(home.find("open-scope").is_some());
+    home.update(|s, _| s.launches.clear());
+    home.frame(0.);
+    assert!(home.find("open-scope").is_none());
+}
+
+#[test]
+fn picking_a_window_requires_explicit_launch_and_discards_late_replies() {
+    let mut w = open("scope-app", NORMAL);
+    // Exercise the reply path without grabbing the developer's desktop.
+    let picking = |w: &mut Window| {
+        w.update(|s, _| {
+            s.executable = None;
+            s.busy.push(Task::PickWindow);
+            s.picking_window = Some(std::sync::Arc::new(()));
+        });
+        w.frame(0.);
+    };
+    picking(&mut w);
+    key(&mut w, Key::Escape);
+    apply(
+        &mut w,
+        Update::Reply(
+            Task::PickWindow,
+            Ok(Reply::PickedWindow(Some("/tmp/unwanted".into()))),
+        ),
+    );
+    assert!(w.state.executable.is_none());
+    picking(&mut w);
+    apply(
+        &mut w,
+        Update::Reply(
+            Task::PickWindow,
+            Ok(Reply::PickedWindow(Some("/usr/bin/chromium".into()))),
+        ),
+    );
+    assert_eq!(w.state.page(), Some(Page::Scope));
+    assert_eq!(
+        w.state.window_browser,
+        Some(crate::launch::Browser::Chromium)
+    );
+    assert!(!w.state.is_busy(&Task::Launch));
+    let mut no_browser = open("scope-no-browser", NORMAL);
+    assert!(no_browser.find("launch-browser").is_none());
+    no_browser.click("other-app");
+    assert_eq!(no_browser.state.page(), Some(Page::OtherApp));
 }

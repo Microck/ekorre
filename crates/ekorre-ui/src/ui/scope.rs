@@ -1,93 +1,346 @@
-use super::{Kind, body, button, hint, section};
+use super::{Kind, arrow, body, button, hint, home, paragraph, squirrel::circle};
 use crate::{
     launch::{Browser, Target},
     model::{Page, Pick, State},
     service::Task,
+    theme::{CHEVRON_DOWN, PLUS, theme},
 };
 use ekorre_core::TunnelState;
-use rune::{El, FileDialogOptions, Tx};
+use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, el, icon, row, text};
 
-pub fn available(s: &State) -> bool {
-    s.online().is_some_and(|o| {
-        matches!(
-            o.status.state,
-            TunnelState::Disconnected {
-                blocking: false,
-                resume: None
-            }
+fn unavailable(s: &State) -> Option<&'static str> {
+    let Some(online) = s.online() else {
+        return Some("Wait for the Ekorre service to reconnect.");
+    };
+    if !matches!(
+        online.status.state,
+        TunnelState::Disconnected {
+            blocking: false,
+            resume: None
+        }
+    ) {
+        return Some("Disconnect the device and turn off blocking to open a separate window.");
+    }
+    let Some(inventory) = s.inventory() else {
+        return Some("Ekorre can’t read the proxy list.");
+    };
+    (!inventory
+        .countries
+        .iter()
+        .any(|entry| entry.country.is_some()))
+    .then_some("Add a proxy with a country to open a separate window.")
+}
+
+pub fn shortcut(s: &State, page: Page, key: &'static str) -> Option<El> {
+    let count = s.launches.len();
+    let t = theme();
+    (count > 0).then(|| {
+        row()
+            .key(key)
+            .role("button")
+            .label(format!("Separate windows, {count} open"))
+            .min_h(t.size.control)
+            .center()
+            .px(10.0)
+            .gap(6.0)
+            .radius(t.radius.control)
+            .fill(t.sunken)
+            .hover_fill(t.raised_hover)
+            .child(circle(7.0, t.success_indicator).a11y_hidden())
+            .child(
+                text(format!("{count} open"))
+                    .font(t.label)
+                    .color(t.text)
+                    .a11y_hidden(),
+            )
+            .child(arrow())
+            .on_press(move |s: &mut State, tx: &mut Tx| s.open(page, tx))
+    })
+}
+
+fn tile(key: &str, name: &str, short: &str, image: El, selected: bool) -> El {
+    let t = theme();
+    col()
+        .key(key.to_owned())
+        .role("button")
+        .label(name.to_owned())
+        .help(name.to_owned())
+        .grow(1.0)
+        .w(0.0)
+        .min_h(62.0)
+        .center()
+        .gap(4.0)
+        .radius(t.radius.control)
+        .fill(if selected {
+            t.raised
+        } else {
+            t.panel.alpha(0.0)
+        })
+        .hover_fill(t.raised_hover)
+        .child(image.a11y_hidden())
+        .child(
+            text(short.to_owned())
+                .font(t.caption)
+                .color(t.text)
+                .truncate()
+                .help_when_truncated(name.to_owned())
+                .a11y_hidden(),
         )
-    }) && s
-        .inventory()
-        .is_some_and(|i| i.countries.iter().any(|entry| entry.country.is_some()))
+}
+
+fn browser_tile(s: &State, b: Browser) -> El {
+    let (key, short) = match b {
+        Browser::Firefox => ("firefox", "Firefox"),
+        Browser::Chrome => ("chrome", "Chrome"),
+        Browser::Chromium => ("chromium", "Chromium"),
+        Browser::Edge => ("edge", "Edge"),
+    };
+    let selected = s.window_browser == Some(b);
+    let image = el()
+        .size(24.0, 24.0)
+        .pixels(s.browser_icons[b as usize].pixels());
+    tile(key, b.name(), short, image, selected)
+        .role("radio")
+        .checked(selected)
+        .disabled(s.is_busy(&Task::Launch))
+        .on_press(move |s: &mut State, _: &mut Tx| s.window_browser = Some(b))
 }
 
 pub fn view(s: &State) -> El {
-    if !available(s) {
-        return body([hint(
-            "Disconnect and add a proxy with a country before launching an app. Device blocking must be off.",
-        )]);
+    let t = theme();
+    if let Some(reason) = unavailable(s) {
+        return body(
+            shortcut(s, Page::Routes, "open-routes")
+                .into_iter()
+                .chain([hint(reason)]),
+        );
     }
-    let country = s.launch_country.filter(|&c| {
-        s.inventory()
-            .is_some_and(|i| i.countries.iter().any(|entry| entry.country == Some(c)))
-    });
-    let ready = country.is_some() && !s.is_busy(&Task::Launch);
-    let mut parts = vec![
-        button(
-            "device-scope",
-            if s.online()
-                .and_then(|o| o.settings.as_ref())
-                .is_some_and(|set| set.mode == ekorre_core::Mode::SystemProxy)
-            {
-                "Back to system proxy"
-            } else {
-                "Back to whole device"
-            },
-            Kind::Secondary,
-            true,
+    let country = s.window_country();
+    let label = country.map_or("Choose a country", |c| c.name());
+    let busy = s.is_busy(&Task::Launch);
+    let ready = !busy && !s.is_waiting();
+    let pick = row()
+        .key("open-pick")
+        .disabled(busy)
+        .role("button")
+        .label(format!("Change country, {label}"))
+        .w_full()
+        .min_h(t.size.control)
+        .items_center()
+        .gap(t.space.s2)
+        .radius(t.radius.control)
+        .hover_fill(t.raised_hover)
+        .child(
+            paragraph(label, t.title, t.text)
+                .shrink()
+                .grow(1.0)
+                .a11y_hidden(),
         )
-        .on_press(|s: &mut State, tx: &mut Tx| s.back(tx)),
-    ];
-    if !s.launches.is_empty() {
-        parts.push(section("Open routes"));
-        for (_, place, name) in &s.launches {
-            parts.push(hint(format!("{name} · {}", place.name())));
+        .child(
+            icon(&CHEVRON_DOWN, 18.0)
+                .color(t.text_secondary)
+                .a11y_hidden(),
+        )
+        .on_press(|s: &mut State, tx: &mut Tx| s.open(Page::Pick(Pick::Scope), tx));
+    let mut choices = col().w_full().gap(t.space.s2).child(pick);
+    let other = |s: &mut State, tx: &mut Tx| s.open(Page::OtherApp, tx);
+    if let Some(browser) = s.window_browser {
+        let mut tiles = row()
+            .w_full()
+            .gap(2.0)
+            .children(s.browsers.iter().map(|&b| browser_tile(s, b)));
+        if s.browsers.len() < Browser::ALL.len() {
+            tiles = tiles.child(
+                tile(
+                    "other-app",
+                    "Other app",
+                    "Other app",
+                    icon(&PLUS, 24.0).color(t.text),
+                    false,
+                )
+                .disabled(busy)
+                .on_press(other),
+            );
         }
-        parts.push(hint(
-            "Close each app to end its route. Keep Ekorre running.",
+        let open = if busy {
+            "Opening…".to_owned()
+        } else {
+            format!("Open {}", browser.name())
+        };
+        choices = choices.child(tiles).child(
+            button(
+                "launch-browser",
+                &open,
+                Kind::Primary,
+                ready && country.is_some(),
+            )
+            .on_press(move |s: &mut State, _: &mut Tx| {
+                if let Some(place) = s.window_country() {
+                    s.start(Task::Launch, |service| {
+                        service.launch(place, Target::Browser(browser))
+                    });
+                }
+            }),
+        );
+        if s.browsers.len() == Browser::ALL.len() {
+            choices = choices
+                .child(button("other-app", "Other app", Kind::Secondary, !busy).on_press(other));
+        }
+        choices = choices.child(hint(
+            "Starts signed out. Only this profile’s web traffic uses the proxy. No kill switch. Local users can use its port.",
         ));
+    } else {
+        let missing = "No supported browser found. Install Chrome, Chromium, Edge or Firefox and restart Ekorre.";
+        choices = choices
+            .child(hint(missing))
+            .child(button("other-app", "Other app", Kind::Primary, !busy).on_press(other));
     }
+    let card = col()
+        .key("window-panel")
+        .w_full()
+        .max_w(480.0)
+        .min_h(0.0)
+        .shrink()
+        .padding(t.space.s4)
+        .radius(t.radius.panel)
+        .fill(t.panel)
+        .border(t.border, t.highlight)
+        .box_shadow(t.panel_shadow)
+        .child(choices.min_h(0.0).shrink().scroll(ScrollSpec::default()));
+    let pin = country
+        .filter(|c| s.maps.shown().is_some_and(|(shown, _)| shown == Some(*c)))
+        .map(|_| {
+            el().key("window-pin")
+                .absolute_frac(0.5, 0.5)
+                .offset(-10.0, -10.0)
+                .size(20.0, 20.0)
+                .a11y_hidden()
+                .child(
+                    circle(20.0, t.sunken)
+                        .child(circle(16.0, t.text).child(circle(10.0, t.primary.bg))),
+                )
+        });
+    // Keep the map centred in the space left by the panel, even when the title wraps.
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .clip_corners([0.0; 4])
+        .fill(t.ocean)
+        .child(
+            home::landscape(s, 0.5, 0.0)
+                .min_h(t.size.control + 2.0 * t.space.s3)
+                .children(pin)
+                .children(
+                    shortcut(s, Page::Routes, "open-routes")
+                        .map(|control| control.absolute(t.space.s3, t.space.s3)),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .min_h(0.0)
+                .shrink()
+                .px(t.space.s3)
+                .pb(t.space.s3)
+                .items_center()
+                .child(card),
+        )
+}
+
+pub fn routes(s: &State) -> El {
+    const PAGE: usize = 12;
+    let t = theme();
+    let total = s.launches.len();
+    if total == 0 {
+        return body([hint("No separate windows are open.")]);
+    }
+    let start = s.route_offset.min((total - 1) / PAGE * PAGE);
+    let end = (start + PAGE).min(total);
+    let mut parts = vec![hint("Close an app to end its route. Keep Ekorre running.")];
+    if total > PAGE {
+        parts.push(
+            row()
+                .gap(t.space.s2)
+                .items_center()
+                .child(
+                    button("previous-routes", "Previous", Kind::Secondary, start > 0).on_press(
+                        move |s: &mut State, _: &mut Tx| {
+                            s.route_offset = start.saturating_sub(PAGE)
+                        },
+                    ),
+                )
+                .child(
+                    text(format!("{}–{end} of {total}", start + 1))
+                        .font(t.caption)
+                        .grow(1.0),
+                )
+                .child(
+                    button("next-routes", "Next", Kind::Secondary, end < total)
+                        .on_press(move |s: &mut State, _: &mut Tx| s.route_offset = end),
+                ),
+        );
+    }
+    for (_, country, name) in s.launches.iter().rev().skip(start).take(PAGE) {
+        parts.push(
+            col()
+                .w_full()
+                .py(t.space.s2)
+                .child(paragraph(name, t.strong, t.text))
+                .child(hint(country.name())),
+        );
+    }
+    body(parts)
+}
+
+pub fn other_app(s: &State) -> El {
+    if s.picking_window.is_some() {
+        return body([
+            hint(
+                "Click a window to identify its app. Esc cancels. The picker closes after 15 seconds.",
+            ),
+            button("cancel-pick", "Cancel", Kind::Secondary, true)
+                .on_press(|s: &mut State, _: &mut Tx| s.picking_window = None),
+        ]);
+    }
+    let country = s.window_country();
+    let busy = s.is_busy(&Task::Launch);
+    if let Some(reason) = unavailable(s) {
+        return body([hint(reason)]);
+    }
+    let ready = country.is_some() && !busy && !s.is_waiting();
+    let mut parts = vec![hint(
+        "Choose a trusted program. It can ignore proxy settings or reuse an existing process. Open windows keep their current connection.",
+    )];
     parts.push(
         button(
             "open-pick",
             country.map_or("Choose a country", |c| c.name()),
             Kind::Secondary,
-            true,
+            !busy,
         )
         .on_press(|s: &mut State, tx: &mut Tx| s.open(Page::Pick(Pick::Scope), tx)),
     );
-    parts.push(section("Launch isolated window"));
-    parts.push(hint("Each launch gets a temporary profile. Only browser web traffic uses the proxy. Other local users can use its port. No kill switch."));
-    for (key, kind) in [
-        ("chrome", Browser::Chrome),
-        ("edge", Browser::Edge),
-        ("chromium", Browser::Chromium),
-        ("firefox", Browser::Firefox),
-    ] {
-        parts.push(button(key, kind.name(), Kind::Secondary, ready).on_press(
-            move |s: &mut State, _: &mut Tx| {
-                if let Some(place) = country {
-                    s.start(Task::Launch, |service| {
-                        service.launch(place, Target::Browser(kind))
-                    });
-                }
-            },
-        ));
+    if s.can_pick_window {
+        parts.push(
+            button(
+                "point-window",
+                "Point at an open window",
+                Kind::Secondary,
+                !busy && !s.is_busy(&Task::PickWindow),
+            )
+            .on_press(|s: &mut State, _: &mut Tx| {
+                let owner = std::sync::Arc::new(());
+                s.executable = None;
+                s.start(Task::PickWindow, |service| {
+                    service.pick_window(std::sync::Arc::downgrade(&owner))
+                });
+                s.picking_window = Some(owner);
+            }),
+        );
     }
-    parts.push(section("Selected apps"));
-    parts.push(hint("Choose a trusted executable that honors proxy environment variables. Apps can connect directly or reuse an existing process."));
     parts.push(
-        button("choose-app", "Choose executable", Kind::Secondary, true).on_press(
+        button("choose-app", "Choose executable", Kind::Secondary, !busy).on_press(
             |_: &mut State, tx: &mut Tx| {
                 tx.open_file(
                     FileDialogOptions {
@@ -96,7 +349,8 @@ pub fn view(s: &State) -> El {
                         ..Default::default()
                     },
                     |s: &mut State, answer, tx| match answer {
-                        Ok(path) => s.executable = path,
+                        Ok(Some(path)) => s.select_program(path, tx),
+                        Ok(None) => {}
                         Err(error) => s.fail(error.0.to_string(), tx),
                     },
                 );
@@ -106,15 +360,19 @@ pub fn view(s: &State) -> El {
     if let Some(path) = &s.executable {
         parts.push(hint(path.display().to_string()));
         parts.push(
-            button("launch-app", "Launch app", Kind::Secondary, ready).on_press(
-                move |s: &mut State, _: &mut Tx| {
-                    if let (Some(place), Some(path)) = (country, s.executable.clone()) {
-                        s.start(Task::Launch, |service| {
-                            service.launch(place, Target::App(path))
-                        });
-                    }
-                },
-            ),
+            button(
+                "launch-app",
+                if busy { "Opening…" } else { "Open this app" },
+                Kind::Primary,
+                ready,
+            )
+            .on_press(move |s: &mut State, _: &mut Tx| {
+                if let (Some(place), Some(path)) = (country, s.executable.clone()) {
+                    s.start(Task::Launch, |service| {
+                        service.launch(place, Target::App(path))
+                    });
+                }
+            }),
         );
     }
     body(parts)

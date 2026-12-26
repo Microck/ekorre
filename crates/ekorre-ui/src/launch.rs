@@ -32,6 +32,24 @@ impl Browser {
             Self::Firefox => "Firefox",
         }
     }
+    pub const ALL: [Self; 4] = [Self::Chrome, Self::Edge, Self::Chromium, Self::Firefox];
+
+    pub fn art(self) -> &'static [u8] {
+        match self {
+            Self::Chrome => include_bytes!("../../../assets/icons/ui/chrome.svg"),
+            Self::Chromium => include_bytes!("../../../assets/icons/ui/chromium.svg"),
+            Self::Edge => include_bytes!("../../../assets/icons/ui/edge.svg"),
+            Self::Firefox => include_bytes!("../../../assets/icons/ui/firefox.svg"),
+        }
+    }
+
+    pub fn installed() -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|kind| kind.executable().is_ok())
+            .collect()
+    }
+
     fn executable(self) -> io::Result<PathBuf> {
         #[cfg(windows)]
         let mut paths = {

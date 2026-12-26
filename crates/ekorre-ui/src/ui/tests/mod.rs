@@ -237,7 +237,7 @@ fn a_list_that_cannot_be_read_never_looks_empty() {
 fn the_keyboard_reaches_and_presses_everything_on_the_way() {
     let mut window = open("disconnected", NORMAL);
     let mut stops = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..4 {
         key(&mut window, Key::Tab);
         stops.extend(focused(&window));
     }
@@ -246,7 +246,6 @@ fn the_keyboard_reaches_and_presses_everything_on_the_way() {
         [
             "open-proxies",
             "open-settings",
-            "open-scope",
             "open-countries",
             "main-action"
         ]

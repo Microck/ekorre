@@ -18,6 +18,7 @@ mod status;
 mod theme;
 mod tray;
 mod ui;
+mod window_picker;
 
 use std::{sync::Arc, thread, time::Duration};
 
@@ -73,6 +74,8 @@ fn main() {
         // Scenes say themselves what they show, and nothing may ask for a password in a smoke test.
         if !is_smoke_test && !rune::is_headless() {
             state.setup = Setup::of_this_program();
+            state.browsers = launch::Browser::installed();
+            state.can_pick_window = window_picker::supported();
         }
         state
     });

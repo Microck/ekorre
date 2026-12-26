@@ -36,3 +36,11 @@ On Linux, two concurrent headless Chromium 159 instances fetched the same site.t
 On Linux with live Decodo residential proxies, Cloudflare reported Israel and Japan in separate windows and Spain in the direct control. Chromium 159 exposed the direct public address in both isolated windows with the old `--force-webrtc-ip-handling-policy` switch. With the corrected switch, Google and Cloudflare STUN tests each produced a public candidate in the control. Neither isolated window produced an ICE candidate, sent a STUN binding request or issued a local DNS query for the fresh test names. Chromium’s network logs recorded a UDP send to each test server in the corresponding direct control and zero UDP sends in either isolated browser. Revoking the Israeli lease caused the next navigation to fail while Japan kept working.
 
 Firefox 162 exposed `RTCPeerConnection` in the direct control and disabled it in both isolated windows. The packet capture covered Chromium only. Windows, macOS, branded Chrome and Edge, enterprise policies and native IPv6 remain unverified.
+
+## Separate windows
+
+Open Settings → Separate windows. The map uses its own country selection. Choosing a browser only selects it. Open starts the process. While routes exist, the home map also shows a shortcut to them. Closing the last process removes the shortcut. If a country disappears, choose again. A new launch must never silently switch to a different country.
+
+The app lists running routes separately so their names and count cannot displace the launcher. Each route follows the process that Ekorre started. An existing window retains its connection, even if its app is used to choose a new launch.
+
+Under Other app, Windows and Linux X11 with `xdotool` can identify a program by clicking a window. Esc cancels the selection. On other desktops, choose the executable directly. The picker can identify a helper process, and X11 apps can report a different process ID. Check the full path before opening an app. Recognized browsers use Ekorre's installed browser list and start signed out.

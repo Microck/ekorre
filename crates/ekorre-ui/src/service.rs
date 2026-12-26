@@ -52,6 +52,7 @@ pub struct Inventory {
 /// What a request was for. The reply comes back with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Task {
+    PickWindow,
     Launch,
     Connect,
     Disconnect,
@@ -89,6 +90,7 @@ pub enum Update {
 
 #[derive(Debug)]
 pub enum Reply {
+    PickedWindow(Option<PathBuf>),
     Launched(uuid::Uuid, ekorre_core::CountryCode, String),
     /// It is done. What changed in the daemon arrives as events.
     Done,
@@ -206,6 +208,14 @@ impl Service {
     pub fn set_up(&self, change: Change) {
         self.reply_with(Task::Setup(change), move |_| {
             setup::run(change).map(Reply::Setup)
+        });
+    }
+
+    pub fn pick_window(&self, owner: std::sync::Weak<()>) {
+        self.reply_with(Task::PickWindow, move |_| {
+            crate::window_picker::pick(owner)
+                .map(Reply::PickedWindow)
+                .map_err(|error| sentence(&error.to_string()))
         });
     }
 

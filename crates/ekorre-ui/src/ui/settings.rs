@@ -23,6 +23,10 @@ pub fn view(s: &State) -> El {
     let mut children = Vec::new();
     match settings {
         Some(settings) => {
+            children.push(
+                link_row("open-scope", "Separate windows", "")
+                    .on_press(|s: &mut State, tx: &mut Tx| s.open(Page::Scope, tx)),
+            );
             children.extend(routing(s, settings));
             children.extend(connection(s, settings));
             children.extend(network(s, settings));
