@@ -422,7 +422,7 @@ pub fn picker(s: &State, pick: Pick) -> El {
             "Where every proxy in this list is. It does not ask your provider for this country.",
         ),
         Pick::Account => (None, "Select the countries included in your plan."),
-        Pick::AutoConnect => (None, "Countries with at least one proxy."),
+        Pick::Scope | Pick::AutoConnect => (None, "Countries with at least one proxy."),
     };
     let is_chosen = |country: Option<CountryCode>| match (pick, country) {
         (Pick::Proxy(id), country) => s
@@ -431,6 +431,7 @@ pub fn picker(s: &State, pick: Pick) -> El {
         (Pick::Paste, country) => s.import.country == country,
         (Pick::Account, Some(country)) => s.account.countries.contains(&country),
         (Pick::Account, None) => false,
+        (Pick::Scope, country) => s.launch_country == country,
         (Pick::AutoConnect, country) => s
             .online()
             .and_then(|online| online.settings.as_ref())
@@ -441,7 +442,7 @@ pub fn picker(s: &State, pick: Pick) -> El {
             let mut entries = inventory.countries.iter();
             entries.any(|entry| entry.country == Some(country))
         };
-        pick != Pick::AutoConnect || s.inventory().is_some_and(has_proxy)
+        !matches!(pick, Pick::Scope | Pick::AutoConnect) || s.inventory().is_some_and(has_proxy)
     };
     let is_multiple = pick == Pick::Account;
     let role = if is_multiple { "checkbox" } else { "radio" };

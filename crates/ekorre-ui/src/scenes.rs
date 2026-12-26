@@ -106,6 +106,11 @@ pub const SCENES: &[Scene] = &[
         scene(s, "unread");
         s.pages = vec![Page::Countries];
     }),
+    ("scope", |s| {
+        online(s, idle(false));
+        s.pages.push(Page::Scope);
+        s.launch_country = Some(country("SE"));
+    }),
     ("disconnected", |s| online(s, idle(false))),
     // The provider's own list warns before there is a connection.
     ("disconnected-ports", |s| {

@@ -684,6 +684,17 @@ fn buttons(s: &State, banner: &Banner) -> Vec<El> {
     let is_waiting = s.is_waiting();
     let line = |key: &'static str| row().key(key).w_full();
     let mut rows = Vec::new();
+    if super::scope::available(s) {
+        let label = if s.launches.is_empty() {
+            "Apps and isolated windows".to_owned()
+        } else {
+            format!("App routes ({})", s.launches.len())
+        };
+        rows.push(
+            button("open-scope", &label, Kind::Secondary, !is_waiting)
+                .on_press(|s: &mut State, tx: &mut Tx| s.open(Page::Scope, tx)),
+        );
+    }
     rows.extend(banner.switch_row.map(|row| match row {
         SwitchRow::Switch => line("switch-row").child(switch_country()),
         SwitchRow::SwitchOrReconnect(country) => {

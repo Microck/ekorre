@@ -7,6 +7,7 @@
 mod account;
 mod banner;
 mod import;
+mod launch;
 mod map;
 mod model;
 #[cfg(any(test, debug_assertions))]

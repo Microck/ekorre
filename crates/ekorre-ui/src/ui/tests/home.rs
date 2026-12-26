@@ -4,6 +4,23 @@ use super::*;
 use crate::tray;
 
 #[test]
+fn picking_an_app_country_leaves_the_device_disconnected() {
+    let mut window = open("disconnected", NORMAL);
+    let device = window.state.chosen;
+    window.click("open-scope");
+    window.click("open-pick");
+    window.click("pick-SE");
+    assert_eq!(window.state.page(), Some(Page::Scope));
+    assert_eq!(window.state.launch_country, Some(country("SE")));
+    assert_eq!(window.state.chosen, device);
+    assert!(window.state.busy.is_empty());
+    window.click("chromium");
+    assert!(window.state.is_busy(&Task::Launch));
+    assert!(!window.state.is_busy(&Task::Connect));
+    assert!(open("connected", NORMAL).find("open-scope").is_none());
+}
+
+#[test]
 fn the_buttons_of_the_main_view_stay_inside_the_smallest_window() {
     for (name, _) in SCENES {
         let window = open(name, NARROW);

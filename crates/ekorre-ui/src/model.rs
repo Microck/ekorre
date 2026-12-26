@@ -72,6 +72,7 @@ pub enum Page {
     Browser,
     Configuration,
     Service,
+    Scope,
     About,
 }
 
@@ -85,6 +86,7 @@ pub enum CountryList {
 /// What a choice in the country picker applies to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
+    Scope,
     /// The country of one static proxy.
     Proxy(SourceId),
     /// The country of every proxy in the pasted list.
@@ -178,6 +180,9 @@ pub enum Travel {
 }
 
 pub struct State {
+    pub launch_country: Option<CountryCode>,
+    pub executable: Option<PathBuf>,
+    pub launches: Vec<(uuid::Uuid, CountryCode, String)>,
     pub service: Service,
     pub daemon: Daemon,
     pub setup: Setup,
@@ -255,6 +260,9 @@ impl State {
             details_open: false,
             opened: BTreeSet::new(),
             chosen: None,
+            launch_country: None,
+            executable: None,
+            launches: Vec::new(),
             recent,
             price,
             updates: Updates {
@@ -410,6 +418,7 @@ impl State {
         let before = self.banner();
         self.now = SystemTime::now().into();
         match update {
+            Update::LaunchFailed(message) => self.fail(message, tx),
             Update::Online(snapshot) => {
                 self.stop_waiting();
                 self.details_open = false;
@@ -418,6 +427,7 @@ impl State {
                 self.note_country();
             }
             Update::Offline(problem) => {
+                self.launches.clear();
                 self.stop_waiting();
                 self.details_open = false;
                 self.confirm = None;
@@ -513,14 +523,14 @@ impl State {
                 }
             }
             Event::VpnConflict { name } => snapshot.other_vpn = Some(name),
-            // The link reads the lists again and sends them as `Update::Inventory`. Leases belong
-            // to browsers.
-            Event::InventoryChanged | Event::LeaseEnded { .. } => {}
+            Event::InventoryChanged => {}
+            Event::LeaseEnded { lease } => self.launches.retain(|(id, _, _)| *id != lease),
         }
     }
 
     fn finish(&mut self, task: &Task, reply: Reply, tx: &mut Tx) {
         match (task, reply) {
+            (_, Reply::Launched(id, country, name)) => self.launches.push((id, country, name)),
             (Task::Import, Reply::Imported(rows)) => {
                 let saved = rows
                     .iter()
@@ -743,7 +753,7 @@ impl State {
     }
 
     /// Starts one request of a kind at a time, so two presses cannot race each other.
-    fn start(&mut self, task: Task, run: impl FnOnce(&Service)) {
+    pub fn start(&mut self, task: Task, run: impl FnOnce(&Service)) {
         if !self.is_busy(&task) {
             self.busy.push(task);
             run(&self.service);
@@ -881,6 +891,7 @@ impl State {
             Some(Page::Browser) => "open-browser".to_owned(),
             Some(Page::Configuration) => "open-configuration".to_owned(),
             Some(Page::Service) => "open-service".to_owned(),
+            Some(Page::Scope) => "open-scope".to_owned(),
             Some(Page::About) => "open-about".to_owned(),
             None => return,
         };
@@ -918,6 +929,10 @@ impl State {
     pub fn pick(&mut self, pick: Pick, country: Option<CountryCode>, tx: &mut Tx) {
         tx.instant();
         match (pick, country) {
+            (Pick::Scope, country) => {
+                self.launch_country = country;
+                self.back(tx);
+            }
             (Pick::Proxy(source), country) => {
                 self.tell_daemon(Task::SetCountry, move |client| {
                     client.set_source_country(source, country)
@@ -1212,6 +1227,7 @@ fn count_down(state: &mut State, tx: &mut Tx) -> bool {
 /// The outcome first. The reason follows it.
 fn failed(task: &Task) -> &'static str {
     match task {
+        Task::Launch => "Could not launch.",
         Task::Connect => "Could not connect.",
         Task::Disconnect => "Could not disconnect.",
         Task::SignIn => "Could not open the network for signing in.",
