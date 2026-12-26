@@ -3,6 +3,25 @@
 All notable changes to Ekorre are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-26
+
+### Added
+
+- **Separate windows:** Open a browser in another country while everything else keeps your normal connection. Several windows can use different countries at once. Each one starts signed out in a temporary profile. Find it under **Settings**, **Separate windows**. These windows have no kill switch, and quitting Ekorre ends their routes.
+- **Other apps:** From the same page, open an app you trust with your proxy settings. On Windows and on Linux with X11, you can point at an open window to pick its app. The app may ignore the proxy.
+- **IP options:** While connected, choose a sticky or rotating IP, set how long a sticky IP lasts where your provider supports it, or ask for a new IP in the same country. The choice lasts until you disconnect or switch countries.
+
+### Changed
+
+- **Shorter wording:** The window says less when all is well, and warnings say what is exposed.
+- **Data cap:** Ekorre now explains that in system proxy mode the cap only stops proxy traffic.
+- **Local network:** Settings lists every address range that stays reachable.
+
+### Fixed
+
+- **Kill switch on Linux:** If another program clears the firewall, Ekorre restores its rules at once. With nftables 1.1.6, which Ubuntu 26.04 includes, traffic could go around the proxy for up to 10 seconds.
+- **Browser extension:** It shows **Login failed** instead of **Connected** when the proxy rejects your login, and warns while connecting or blocked that private windows are not covered.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added
