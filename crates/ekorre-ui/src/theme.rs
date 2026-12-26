@@ -517,6 +517,7 @@ icons! {
     RING_QUARTER = "ring-quarter";
     RING_SPARK = "ring-spark";
     SEARCH = "search";
+    SLIDERS = "sliders";
     TRASH = "trash";
     WIFI = "wifi";
 }
@@ -632,7 +633,7 @@ mod tests {
 
     #[test]
     fn every_interface_icon_is_embedded_and_draws_in_the_colour_of_its_element() {
-        assert_eq!(ICONS.len(), 20);
+        assert_eq!(ICONS.len(), 21);
         for icon in ICONS {
             assert!(icon.view_box().is_some(), "{}", icon.name);
             assert!(icon.body.contains("currentColor"), "{}", icon.name);

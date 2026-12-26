@@ -24,7 +24,10 @@ use crate::{
     status::{
         CAP_WARNING, cap_warning, closed_ports, cost, exit_country, month_usage, refused_ports,
     },
-    theme::{ACCOUNT, ALERT, CHEVRON_UP, GEAR, Look, PROXIES, REFRESH, StatusColors, WIFI, theme},
+    theme::{
+        ACCOUNT, ALERT, CHEVRON_UP, GEAR, Look, PROXIES, REFRESH, SLIDERS, StatusColors, WIFI,
+        theme,
+    },
 };
 
 /// Where the pin points, from the top of the canvas. The panel is below it in every state of a
@@ -708,14 +711,34 @@ fn buttons(s: &State, banner: &Banner) -> Vec<El> {
                         .color(if is_waiting { t.text_disabled } else { t.text })
                         .a11y_hidden(),
                 );
+            let options = s
+                .online()
+                .and_then(|online| online.status.session)
+                .map(|_| {
+                    let settings =
+                        button_frame("ip-options", "IP options", Kind::Secondary, !is_waiting)
+                            .w(44.0)
+                            .help("IP options")
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                s.ip_menu = true;
+                                tx.focus("open-session", tx.by_keys());
+                            })
+                            .child(
+                                icon(&SLIDERS, t.size.icon)
+                                    .color(if is_waiting { t.text_disabled } else { t.text })
+                                    .a11y_hidden(),
+                            );
+                    segment(settings, [0.0; 4], [1.0, 0.0, 1.0, 0.0])
+                });
             line("switch-row")
                 .gap(t.border)
-                .child(half(
+                .child(segment(
                     switch_country(),
                     [round, 0.0, 0.0, round],
                     [1.0, 0.0, 1.0, 1.0],
                 ))
-                .child(half(
+                .children(options)
+                .child(segment(
                     reconnect,
                     [0.0, round, round, 0.0],
                     [1.0, 1.0, 1.0, 0.0],
@@ -762,9 +785,9 @@ fn buttons(s: &State, banner: &Banner) -> Vec<El> {
     rows
 }
 
-/// One of two buttons that touch. `edges` is 1 for each side with an edge: top, right, bottom, left.
-/// Between the two, the gap takes its place. A focus ring outside one would lie on the other.
-fn half(button: El, corners: [f32; 4], edges: [f32; 4]) -> El {
+/// Adjacent controls share the gap as their border. Keep focus rings inside each segment.
+/// Border order is top, right, bottom, left.
+fn segment(button: El, corners: [f32; 4], edges: [f32; 4]) -> El {
     let t = theme();
     button
         .corners(corners)
@@ -774,16 +797,199 @@ fn half(button: El, corners: [f32; 4], edges: [f32; 4]) -> El {
 
 fn switch_country() -> El {
     let t = theme();
+    // Leave room for the label at 320 px with both actions beside it.
+    let arrow_room = 30.0;
     let action = Action::ChooseCountry;
     button_frame("open-countries", action.label(), Kind::Secondary, true)
         .grow(1.0)
-        // As wide as the arrow on the other side, so the name is in the middle.
-        .pl(t.size.control)
+        .pl(arrow_room)
         .on_press(move |s: &mut State, tx: &mut Tx| s.act(action, tx))
-        .child(button_text(action.label(), Kind::Secondary, true).grow(1.0))
+        // Balance the trailing chevron without moving it or changing the hit area.
         .child(
-            el().size(t.size.control, t.size.control)
+            button_text(action.label(), Kind::Secondary, true)
+                .grow(1.0)
+                .offset(-5.0, 0.0),
+        )
+        .child(
+            el().size(arrow_room, t.size.control)
                 .center()
                 .child(arrow().color(t.text_secondary)),
         )
+}
+
+pub fn ip_menu(s: &State) -> Option<El> {
+    let t = theme();
+    let status = &s.online()?.status;
+    let options = status.session?;
+    let ekorre_core::TunnelState::Connected {
+        country, source, ..
+    } = status.state
+    else {
+        return None;
+    };
+    use ekorre_core::SessionMode;
+    let sticky = options.mode == SessionMode::Sticky;
+    let label = match options.minutes {
+        Some(n) if n % 60 == 0 => format!("Sticky · {} h", n / 60),
+        Some(n) => format!("Sticky · {n} min"),
+        None if sticky => "Sticky IP".to_owned(),
+        None => "Rotate IP".to_owned(),
+    };
+    let dismiss = |s: &mut State, tx: &mut Tx| {
+        s.ip_menu = false;
+        tx.focus("ip-options", tx.by_keys());
+    };
+    let heading = row()
+        .w_full()
+        .items_center()
+        .child(el().w(t.size.control))
+        .child(
+            text("IP options")
+                .font(t.heading)
+                .color(t.text)
+                .grow(1.)
+                .align(rune::Align::Center),
+        )
+        .child(icon_button("close-ip", "Close IP options", &crate::theme::CLOSE).on_press(dismiss));
+    Some(
+        col()
+            .key("ip-sheet")
+            .role("dialog")
+            .label("IP options")
+            .pin(Some(0.), None, Some(0.), Some(0.))
+            .fill(t.page)
+            .corners([t.radius.surface, t.radius.surface, 0., 0.])
+            .padding(t.space.s4)
+            .gap(t.space.s2)
+            .modal_tx(true, dismiss)
+            .transition(Transition::asymmetric(
+                Transition::offset(0., 12.).combined(Transition::opacity()),
+                Transition::none(),
+            ))
+            .transition_motion(t.motion.page, Anim::INSTANT)
+            .enter_in_instant()
+            .child(heading)
+            .child(
+                button_frame(
+                    "open-session",
+                    &format!("IP mode, {label}"),
+                    Kind::Secondary,
+                    true,
+                )
+                .w_full()
+                .px(t.space.s3)
+                .gap(t.space.s2)
+                .child(button_text("IP mode", Kind::Secondary, true))
+                .child(el().grow(1.))
+                .child(
+                    text(label)
+                        .font(t.label)
+                        .color(t.text_secondary)
+                        .a11y_hidden(),
+                )
+                .child(arrow())
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.sticky = sticky;
+                    s.session_minutes =
+                        rune::TextEdit::new(options.minutes.unwrap_or(10).to_string());
+                    s.open(Page::Session(source, country), tx);
+                }),
+            )
+            .child(
+                button_frame("new-ip", "New IP", Kind::Secondary, true)
+                    .w_full()
+                    .gap(t.space.s2)
+                    .child(icon(&REFRESH, 18.).color(t.text).a11y_hidden())
+                    .child(button_text("New IP", Kind::Secondary, true))
+                    .on_press(move |s: &mut State| s.change_session(options.mode, options.minutes)),
+            )
+            .child(hint(format!(
+                "Request another IP in {}. Your provider may return the same address.",
+                country.name()
+            ))),
+    )
+}
+
+pub fn session(s: &State, id: SourceId, country: CountryCode) -> El {
+    use super::{FieldSpec, body, field, section, segments, with_footer};
+    use ekorre_core::{SessionMode, TunnelState};
+    let options = s.online().and_then(|online| match online.status.state {
+        TunnelState::Connected {
+            source,
+            country: place,
+            ..
+        } if (source, place) == (id, country) => online.status.session,
+        _ => None,
+    });
+    let Some(options) = options else {
+        return body([hint(
+            "The connection changed. Go back to choose an IP mode.",
+        )]);
+    };
+    let mut parts = vec![
+        segments(
+            "ip-mode",
+            "Exit IP mode",
+            &["Rotate IP", "Sticky IP"],
+            Some(usize::from(s.sticky)),
+            |s, i| s.sticky = i == 1,
+        ),
+        hint(if s.sticky {
+            "Keep the same session until you disconnect or switch countries. The provider may change your IP sooner."
+        } else {
+            "Let the provider rotate your IP between connections."
+        }),
+    ];
+    let mut minutes = None;
+    let mut valid = true;
+    if let (true, Some([min, max])) = (s.sticky, options.limits) {
+        const TIMES: [u16; 4] = [10, 30, 60, 1440];
+        minutes = s
+            .session_minutes
+            .text
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|n| (min..=max).contains(n));
+        valid = minutes.is_some();
+        parts.push(section("Session duration"));
+        parts.push(segments(
+            "duration",
+            "Session duration",
+            &["10m", "30m", "1h", "24h"],
+            TIMES.iter().position(|&n| Some(n) == minutes),
+            |s, i| s.session_minutes = rune::TextEdit::new(TIMES[i].to_string()),
+        ));
+        let error = format!("Enter {min} to {max} minutes.");
+        parts.push(field(
+            FieldSpec {
+                key: "custom-duration",
+                label: "Custom duration (minutes)",
+                placeholder: "Minutes",
+                error: (!valid).then_some(error.as_str()),
+            },
+            &s.session_minutes,
+            |s| &mut s.session_minutes,
+        ));
+    }
+    parts.push(hint(
+        "Applying starts a new session in the same country. A different IP is not guaranteed.",
+    ));
+    let mode = if s.sticky {
+        SessionMode::Sticky
+    } else {
+        SessionMode::Rotating
+    };
+    with_footer(
+        body(parts),
+        col().child(
+            button(
+                "apply-session",
+                "Apply and reconnect",
+                Kind::Primary,
+                valid && !s.is_waiting(),
+            )
+            .on_press(move |s: &mut State| s.change_session(mode, minutes)),
+        ),
+    )
 }

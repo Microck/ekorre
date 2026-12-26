@@ -274,6 +274,28 @@ impl Daemon {
 
     // The state machine.
 
+    fn status(&self) -> Status {
+        let mut status = Status::new(self.machine.state().clone());
+        if let TunnelState::Connected {
+            source, country, ..
+        } = status.state
+        {
+            status.session = self
+                .picker
+                .session(source)
+                .map(|(_, options)| options)
+                .or_else(|| {
+                    self.store
+                        .as_ref()
+                        .ok()?
+                        .source(source)?
+                        .session_account(country)
+                        .map(|(_, options)| options)
+                });
+        }
+        status
+    }
+
     fn step(&mut self, input: Input) {
         let Ok(store) = &self.store else { return };
         let mode = store.settings().mode;
@@ -293,7 +315,7 @@ impl Daemon {
                 changed
             });
             self.publish(Event::StatusChanged {
-                status: Status::new(state.clone()),
+                status: self.status(),
             });
         }
         for effect in effects {
@@ -356,6 +378,10 @@ impl Daemon {
         else {
             return self.queue(Message::Input(Input::NoProxyLeft { attempt }));
         };
+        let source = self
+            .picker
+            .session(source.id())
+            .map_or(source, |(selected, _)| selected);
         let upstream = store.resolve(source, country, &token);
         let source = source.id();
         let unprepared = move |failure| Message::Unprepared {

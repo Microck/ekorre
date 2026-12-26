@@ -205,8 +205,33 @@ async fn a_sticky_account_never_fails_over() {
     session.add(&spare, "SE");
 
     connect(&session, "SE");
-    session.connected().await;
+    let initial = session.connected().await;
+    let TunnelState::Connected { source, .. } = initial.state else {
+        panic!()
+    };
+    assert_eq!(initial.session.unwrap().mode, SessionMode::Sticky);
     assert_eq!(provider.requests(), ["exit.test:443"]);
+    let change = |mode, minutes| Request::ChangeSession {
+        source,
+        country: code("SE"),
+        mode,
+        minutes,
+    };
+    session.refusal(change(SessionMode::Sticky, Some(60)));
+    assert_eq!(session.status(), initial);
+    for mode in [
+        SessionMode::Rotating,
+        SessionMode::Sticky,
+        SessionMode::Sticky,
+    ] {
+        session.ask(change(mode, None));
+        let next = session.connected().await;
+        assert_eq!(next.session.unwrap().mode, mode);
+        assert!(
+            matches!(next.state,TunnelState::Connected{source:actual,country,..} if actual==source && country==code("SE"))
+        );
+    }
+    assert_eq!(provider.requests().len(), 4);
     provider.reject_logins();
     daemon.platform.emit(PlatformEvent::Woke);
     let status = session.blocked().await;

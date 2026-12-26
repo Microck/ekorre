@@ -38,7 +38,7 @@ pub use observe::{
     Check, CountryVerdict, ExitObservation, PortCheck, ProbeReport, UpstreamFailure, parse_exit_ip,
 };
 pub use template::{
-    BadSessionToken, EndpointTemplate, ProviderTemplate, SessionToken, TemplateError,
+    BadSessionToken, EndpointTemplate, IpSession, ProviderTemplate, SessionToken, TemplateError,
     documented_ports_notice, provider_presets, random_country_notice,
 };
 pub use usage::{ByteCount, Month, MonthlyUsage, Usage, UsageLedger, format_bytes};

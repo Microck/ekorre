@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use ekorre_core::{
     CheckUrl, CountryCode, Input, ProbeReport, ProxySource, SessionToken, Settings, SourceId,
     TunnelState, UnixMillis, UpstreamProxy,
-    ipc::{Event, IpcError, Outcome, Request, Response, Status},
+    ipc::{Event, IpcError, Outcome, Request, Response},
     provider_presets,
 };
 use ekorre_net::{ProbeRequest, SessionUser};
@@ -49,9 +49,15 @@ impl Daemon {
             Request::CheckForUpdate => return self.check_for_update(reply),
             Request::CloseLease { lease } => self.close_lease(connection, lease),
             Request::GetStatus => Ok(Response::Status {
-                status: Status::new(self.machine.state().clone()),
+                status: self.status(),
             }),
             Request::Connect { country } => self.connect(country, user),
+            Request::ChangeSession {
+                source,
+                country,
+                mode,
+                minutes,
+            } => self.change_session(source, country, mode, minutes),
             Request::Disconnect => Ok(self.disconnect()),
             Request::SignInToNetwork { minutes } => self.sign_in(minutes),
             Request::ListCountries => self.store().map(|store| Response::Countries {
@@ -117,6 +123,32 @@ impl Daemon {
         Ok(Response::Done)
     }
 
+    fn change_session(
+        &mut self,
+        source: SourceId,
+        country: CountryCode,
+        mode: ekorre_core::SessionMode,
+        minutes: Option<u16>,
+    ) -> Reply {
+        if !matches!(self.machine.state(),TunnelState::Connected{source:id,country:place,..} if (*id,*place)==(source,country))
+        {
+            return Err(invalid("The connection changed. Open IP mode again."));
+        }
+        let known = self.store()?.source(source).ok_or_else(no_source)?;
+        let mut options = self
+            .status()
+            .session
+            .ok_or_else(|| invalid("This proxy has no session controls."))?;
+        let selected = known
+            .with_session(country, mode, minutes)
+            .ok_or_else(|| invalid("Choose a supported IP mode and duration."))?;
+        options.mode = mode;
+        options.minutes = minutes;
+        self.picker.change_session(selected, country, options);
+        self.step(Input::Connect { country });
+        Ok(Response::Done)
+    }
+
     fn disconnect(&mut self) -> Response {
         self.picker.end();
         self.remember_connection(None);
@@ -173,6 +205,7 @@ impl Daemon {
 
     /// After a new configuration nothing may go on as it was.
     fn everything_changed(&mut self) -> Response {
+        self.picker.end();
         self.close_leases(|_| true);
         self.settings_changed();
         self.reconnect();

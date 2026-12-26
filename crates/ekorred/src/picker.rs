@@ -36,6 +36,8 @@ struct Held {
     source: SourceId,
     country: CountryCode,
     token: SessionToken,
+    // An explicit choice lasts for this connection only. Never change the saved login.
+    override_session: Option<(Box<ProxySource>, ekorre_core::IpSession)>,
 }
 
 impl Picker {
@@ -43,13 +45,34 @@ impl Picker {
     pub fn start(&mut self, country: CountryCode, sources: &[ProxySource]) {
         let keeps = self.held.as_ref().is_some_and(|held| {
             held.country == country
-                && sources
-                    .iter()
-                    .any(|source| source.id() == held.source && is_sticky(source))
+                && sources.iter().any(|source| {
+                    source.id() == held.source
+                        && (held.override_session.is_some() || is_sticky(source))
+                })
         });
         if !keeps {
             self.held = None;
         }
+    }
+
+    pub fn change_session(
+        &mut self,
+        source: ProxySource,
+        country: CountryCode,
+        options: ekorre_core::IpSession,
+    ) {
+        self.held = Some(Held {
+            source: source.id(),
+            country,
+            token: SessionToken::random(),
+            override_session: Some((Box::new(source), options)),
+        });
+    }
+
+    pub fn session(&self, source: SourceId) -> Option<(&ProxySource, ekorre_core::IpSession)> {
+        let held = self.held.as_ref().filter(|h| h.source == source)?;
+        let (proxy, options) = held.override_session.as_ref()?;
+        Some((proxy, *options))
     }
 
     /// The user disconnected, which ends a sticky session.
@@ -71,8 +94,21 @@ impl Picker {
         probes: &HashMap<SourceId, ProbeReport>,
         failover: bool,
     ) -> Option<(&'a ProxySource, SessionToken)> {
+        if failover
+            && self.held.as_ref().is_some_and(|held| {
+                self.tried.contains(&held.source)
+                    && held
+                        .override_session
+                        .as_ref()
+                        .is_some_and(|(_, options)| options.mode == SessionMode::Rotating)
+            })
+        {
+            self.end();
+        }
         if let Some(held) = self.held.as_ref().filter(|held| held.country == country)
-            && let Some(source) = sources.iter().find(|source| source.id() == held.source)
+            && let Some(source) = sources.iter().find(|source| {
+                source.id() == held.source && source.serves(country, probes.get(&held.source))
+            })
         {
             let may_try = !self.tried.contains(&held.source);
             return may_try.then(|| (source, held.token.clone()));
@@ -86,6 +122,7 @@ impl Picker {
             source: source.id(),
             country,
             token: token.clone(),
+            override_session: None,
         });
         Some((source, token))
     }

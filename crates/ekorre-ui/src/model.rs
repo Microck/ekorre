@@ -61,6 +61,7 @@ pub enum Daemon {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    Session(SourceId, CountryCode),
     Countries,
     Proxies,
     Proxy(SourceId),
@@ -211,6 +212,7 @@ pub struct State {
     pub busy: Vec<Task>,
     /// Whether the panel of the main view shows the details of the connection.
     pub details_open: bool,
+    pub ip_menu: bool,
     /// The countries whose proxies are on screen.
     pub opened: BTreeSet<(CountryList, CountryCode)>,
     pub chosen: Option<CountryCode>,
@@ -223,6 +225,8 @@ pub struct State {
     /// The clock that countdowns and "5 min ago" read.
     pub now: UnixMillis,
     pub search: TextEdit,
+    pub sticky: bool,
+    pub session_minutes: TextEdit,
     pub import: ImportForm,
     pub account: AccountForm,
     pub account_error: Option<String>,
@@ -268,6 +272,7 @@ impl State {
             confirm: None,
             busy: Vec::new(),
             details_open: false,
+            ip_menu: false,
             opened: BTreeSet::new(),
             chosen: None,
             browsers: Vec::new(),
@@ -292,6 +297,8 @@ impl State {
             prefs_file: prefs.path().map(Path::to_owned),
             now: SystemTime::now().into(),
             search: TextEdit::default(),
+            sticky: false,
+            session_minutes: TextEdit::default(),
             import: ImportForm::default(),
             account: AccountForm::default(),
             account_error: None,
@@ -465,6 +472,7 @@ impl State {
             Update::Online(snapshot) => {
                 self.stop_waiting();
                 self.details_open = false;
+                self.ip_menu = false;
                 self.daemon = Daemon::Online(snapshot);
                 self.load_settings(None);
                 self.note_country();
@@ -473,6 +481,7 @@ impl State {
                 self.launches.clear();
                 self.stop_waiting();
                 self.details_open = false;
+                self.ip_menu = false;
                 self.confirm = None;
                 // Good news from before is out of date. An error still counts, and so does what a
                 // removal said after the service had gone.
@@ -543,6 +552,7 @@ impl State {
                 }
                 if !is_same_connection(&snapshot.status.state, &status.state) {
                     self.details_open = false;
+                    self.ip_menu = false;
                 }
                 snapshot.status = status;
                 // The question belongs to the block that was on screen.
@@ -826,6 +836,26 @@ impl State {
         self.ask(task, |client| request(client).map(|()| Reply::Done));
     }
 
+    pub fn change_session(&mut self, mode: ekorre_core::SessionMode, minutes: Option<u16>) {
+        let Some(status) = self.online().map(|online| &online.status) else {
+            return;
+        };
+        let TunnelState::Connected {
+            source, country, ..
+        } = status.state
+        else {
+            return;
+        };
+        if self.is_waiting() || status.session.is_none() {
+            return;
+        }
+        self.ip_menu = false;
+        self.leave_for(vec![]);
+        self.tell_daemon(Task::Connect, move |client| {
+            client.change_session(source, country, mode, minutes)
+        });
+    }
+
     pub fn act(&mut self, action: Action, tx: &mut Tx) {
         if tx.by_keys() {
             tx.instant();
@@ -920,6 +950,7 @@ impl State {
             Page::Routes => self.route_offset = 0,
             _ => {}
         }
+        self.ip_menu = false;
         self.pages.push(page);
         tx.focus("back", tx.by_keys());
     }
@@ -985,6 +1016,7 @@ impl State {
         self.confirm = None;
         self.search.clear();
         let trigger = match self.pages.pop() {
+            Some(Page::Session(..)) => "ip-options".to_owned(),
             Some(Page::Countries) => "open-countries".to_owned(),
             Some(Page::Proxies) => "open-proxies".to_owned(),
             Some(Page::Settings) => "open-settings".to_owned(),
