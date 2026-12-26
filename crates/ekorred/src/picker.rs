@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ekorre_core::{CountryCode, ProbeReport, ProxySource, SessionMode, SessionToken, SourceId};
+use ekorre_core::{
+    CountryCode, CountryVerdict, ProbeReport, ProxySource, SessionMode, SessionToken, SourceId,
+};
 
 /// A proxy that failed goes to the end of the line for this long.
 const FAILURE_MEMORY: Duration = Duration::from_secs(10 * 60);
@@ -24,6 +26,8 @@ pub struct Picker {
 struct Health {
     failed_at: Option<Instant>,
     worked_at: Option<Instant>,
+    /// Whether the last exit check that could tell saw another country.
+    is_elsewhere: Option<bool>,
 }
 
 /// The proxy that this connection must keep, also across retries: a sticky account, because the
@@ -86,8 +90,8 @@ impl Picker {
         Some((source, token))
     }
 
-    /// Every proxy for a country, the best one first: without a recent failure, and then the one
-    /// that worked last.
+    /// Every proxy for a country, the best one first. The earlier a reason stands here, the more it
+    /// counts. None of them takes a proxy off the list, because an address database can be wrong.
     pub fn in_order<'a>(
         &self,
         country: CountryCode,
@@ -96,21 +100,44 @@ impl Picker {
     ) -> Vec<&'a ProxySource> {
         let mut candidates: Vec<_> = sources
             .iter()
-            .filter(|source| {
-                source
-                    .countries(probes.get(&source.id()))
-                    .contains(&country)
-            })
+            .filter(|source| source.serves(country, probes.get(&source.id())))
             .collect();
-        candidates.sort_by_key(|source| {
+        candidates.sort_by_cached_key(|source| {
+            let probe = probes.get(&source.id());
             let health = self.health.get(&(source.id(), country));
             let failed_at = health.and_then(|health| health.failed_at);
+            let has_failed = failed_at.is_some_and(|at| at.elapsed() < FAILURE_MEMORY);
+            let (is_random, keeps_address) = match source {
+                ProxySource::Static(proxy) => {
+                    (proxy.leaves_country_open(), proxy.asks_for_country())
+                }
+                ProxySource::Account(_) => (false, false),
+            };
+            // The connection itself knows better than an older probe.
+            let is_elsewhere = health
+                .and_then(|health| health.is_elsewhere)
+                .unwrap_or_else(|| source.is_disputed(country, probe));
+            // A provider can keep the address of a port when the country in the login changes, so
+            // another port is the better choice after a switch.
+            let is_taken = keeps_address && self.has_worked_elsewhere(source.id(), country);
+            // One that the user set to this country comes before one that can ask for any.
+            let is_listed = source.countries(probe).contains(&country);
             (
-                failed_at.is_some_and(|at| at.elapsed() < FAILURE_MEMORY),
+                has_failed,
+                is_random,
+                is_elsewhere,
+                is_taken,
+                !is_listed,
                 Reverse(health.and_then(|health| health.worked_at)),
             )
         });
         candidates
+    }
+
+    fn has_worked_elsewhere(&self, source: SourceId, country: CountryCode) -> bool {
+        self.health.iter().any(|((known, place), health)| {
+            *known == source && *place != country && health.worked_at.is_some()
+        })
     }
 
     pub fn failed(&mut self, source: SourceId, country: CountryCode) {
@@ -119,14 +146,21 @@ impl Picker {
         health.failed_at = Some(Instant::now());
     }
 
-    pub fn worked(&mut self, source: SourceId, country: CountryCode) {
-        self.health.insert(
-            (source, country),
-            Health {
-                failed_at: None,
-                worked_at: Some(Instant::now()),
-            },
-        );
+    /// `verdict` is what the exit check said about the country, if it could look.
+    pub fn worked(
+        &mut self,
+        source: SourceId,
+        country: CountryCode,
+        verdict: Option<CountryVerdict>,
+    ) {
+        let health = self.health.entry((source, country)).or_default();
+        health.failed_at = None;
+        health.worked_at = Some(Instant::now());
+        match verdict {
+            Some(CountryVerdict::Match) => health.is_elsewhere = Some(false),
+            Some(CountryVerdict::Disputed) => health.is_elsewhere = Some(true),
+            Some(CountryVerdict::Unknown) | None => {}
+        }
     }
 }
 
@@ -191,6 +225,14 @@ mod tests {
                 .map(|(source, token)| (source.id(), token))
         }
 
+        fn order(&self, country: &str) -> Vec<SourceId> {
+            let country = country.parse().unwrap();
+            let order = self
+                .picker
+                .in_order(country, &self.sources, &HashMap::new());
+            order.into_iter().map(ProxySource::id).collect()
+        }
+
         fn pick_id(&mut self) -> Option<SourceId> {
             self.pick("SE").map(|(id, _)| id)
         }
@@ -214,12 +256,78 @@ mod tests {
         let mut bench = Bench::new(vec![proxy("SE"), proxy("SE"), proxy("SE")], true);
         let ids: Vec<_> = bench.sources.iter().map(ProxySource::id).collect();
         bench.picker.failed(ids[0], sweden());
-        bench.picker.worked(ids[2], sweden());
+        bench.picker.worked(ids[2], sweden(), None);
         let order = bench
             .picker
             .in_order(sweden(), &bench.sources, &HashMap::new());
         let order: Vec<_> = order.into_iter().map(ProxySource::id).collect();
         assert_eq!(order, [ids[2], ids[1], ids[0]]);
+    }
+
+    /// The owner's case: old lines whose provider picks the country, which even worked before.
+    #[test]
+    fn a_line_with_a_random_country_comes_after_every_proxy_that_asks_for_it() {
+        let line = |host: &str, port, username: &str| {
+            ProxySource::Static(StaticProxy {
+                id: SourceId::random(),
+                scheme: Scheme::Http,
+                host: host.into(),
+                port,
+                username: Some(username.into()),
+                country: Some(sweden()),
+            })
+        };
+        // This port is not one where the provider reads a country.
+        let random = line("gate.decodo.com", 9000, "alice");
+        let asking = line("gate.decodo.com", 10001, "alice");
+        let mut bench = Bench::new(vec![random, asking, sticky_account()], true);
+        let ids: Vec<_> = bench.sources.iter().map(ProxySource::id).collect();
+        bench.picker.worked(ids[0], sweden(), None);
+        assert_eq!(bench.order("SE"), [ids[1], ids[2], ids[0]]);
+        bench.picker.failed(ids[1], sweden());
+        bench.picker.failed(ids[2], sweden());
+        assert_eq!(bench.order("SE")[0], ids[0], "better than one that failed");
+    }
+
+    #[test]
+    fn an_exit_in_another_country_goes_behind_until_it_is_right_again() {
+        let mut bench = Bench::new(vec![proxy("SE"), proxy("SE")], true);
+        let ids: Vec<_> = bench.sources.iter().map(ProxySource::id).collect();
+        bench
+            .picker
+            .worked(ids[0], sweden(), Some(CountryVerdict::Disputed));
+        assert_eq!(bench.order("SE"), [ids[1], ids[0]]);
+        // A check that could not tell changes nothing.
+        bench
+            .picker
+            .worked(ids[0], sweden(), Some(CountryVerdict::Unknown));
+        assert_eq!(bench.order("SE"), [ids[1], ids[0]]);
+        bench
+            .picker
+            .worked(ids[0], sweden(), Some(CountryVerdict::Match));
+        assert_eq!(bench.order("SE"), [ids[0], ids[1]]);
+    }
+
+    /// The provider can keep the address of a port although the login asks for another country.
+    #[test]
+    fn a_switch_of_the_country_takes_a_fresh_port() {
+        let line = |port| {
+            ProxySource::Static(StaticProxy {
+                id: SourceId::random(),
+                scheme: Scheme::Http,
+                host: "gate.decodo.com".into(),
+                port,
+                username: Some("alice".into()),
+                country: Some(sweden()),
+            })
+        };
+        let own = proxy("DE");
+        let mut bench = Bench::new(vec![line(10001), line(10002), own], true);
+        let ids: Vec<_> = bench.sources.iter().map(ProxySource::id).collect();
+        assert_eq!(bench.order("DE")[0], ids[2], "the user set this one to it");
+        bench.picker.worked(ids[0], sweden(), None);
+        assert_eq!(bench.order("FR"), [ids[1], ids[0]]);
+        assert_eq!(bench.order("SE")[0], ids[0]);
     }
 
     #[test]

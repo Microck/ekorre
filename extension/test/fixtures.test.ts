@@ -2,6 +2,7 @@
 
 import { describe, expect, test } from "bun:test";
 import importCases from "../../fixtures/import-cases.json";
+import lineCases from "../../fixtures/line-cases.json";
 import templateCases from "../../fixtures/template-cases.json";
 import { COUNTRIES, countryName } from "../src/shared/countries.ts";
 import type { CountryCode } from "../src/shared/countries.ts";
@@ -10,6 +11,7 @@ import {
   PROVIDER_PRESETS,
   TemplateError,
   randomSessionToken,
+  readProviderLine,
   resolveAccount,
   usesPassword,
   usesPort,
@@ -134,4 +136,19 @@ test("session tokens are eight digits and differ", () => {
   const tokens = Array.from({ length: 50 }, randomSessionToken);
   expect(tokens.every((token) => /^\d{8}$/.test(token))).toBe(true);
   expect(new Set(tokens).size).toBeGreaterThan(1);
+});
+
+describe("line-cases.json", () => {
+  test.each(lineCases.map((fixture) => [`${fixture.username} at ${fixture.host}:${fixture.port}`, fixture] as const))(
+    "%s",
+    (_name, { scheme, host, port, username, named, country, expected }) => {
+      const credentials = username === null ? null : { username, password: "s3cret" };
+      const proxy = { scheme: scheme as Scheme, host, port, credentials };
+      const line = readProviderLine(proxy);
+      expect<string | null>(line?.country ?? null).toBe(named);
+      expect(line?.ask(country as CountryCode) ?? null).toEqual(
+        expected === null ? null : { ...proxy, credentials: { username: expected, password: "s3cret" } },
+      );
+    },
+  );
 });

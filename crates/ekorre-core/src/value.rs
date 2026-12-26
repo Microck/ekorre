@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::import::format_endpoint;
+use crate::{import::format_endpoint, template::ProviderLine};
 
 /// What a login in a URI may hold as it is: the unreserved characters of RFC 3986.
 const ENCODED_IN_LOGIN: &AsciiSet = &NON_ALPHANUMERIC
@@ -136,6 +136,15 @@ pub struct UpstreamProxy {
 }
 
 impl UpstreamProxy {
+    /// Whether Ekorre can ask the provider for any country through this proxy.
+    pub fn asks_for_country(&self) -> bool {
+        let username = self
+            .credentials
+            .as_ref()
+            .map(|login| login.username.as_str());
+        ProviderLine::read(self.scheme, &self.host, self.port, username).is_some()
+    }
+
     /// `scheme://user:pass@host:port`, which [`parse_list`](crate::parse_list) reads in one way
     /// only. It holds the password in plain text, so never log it.
     pub fn to_uri(&self) -> String {

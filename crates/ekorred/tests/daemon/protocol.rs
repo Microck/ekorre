@@ -5,7 +5,7 @@ use std::{
 };
 
 use ekorre_core::{
-    Protection,
+    Protection, Scheme, Secret,
     ipc::{
         ErrorCode, Event, IpcError, MAX_MESSAGE_BYTES, Outcome, Request, Response, ServerMessage,
         decode_line,
@@ -222,4 +222,41 @@ async fn a_second_daemon_does_not_take_over_the_socket() {
     let error = result.unwrap_err().to_string();
     assert_eq!(error, "another Ekorre service already uses this socket");
     assert_eq!(daemon.connect().status().protection, Protection::None);
+}
+
+/// Lines that were saved before Ekorre could ask for a country work the same way, because the
+/// configuration did not change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_line_of_a_known_provider_leads_to_every_country() {
+    let daemon = Daemon::start().await;
+    let session = daemon.connect();
+    let import = |text: &str| Request::Import {
+        text: Secret::new(text),
+        default_scheme: Scheme::Http,
+        country: Some(code("IL")),
+        dry_run: false,
+    };
+    session.ask(import("203.0.113.7:8080"));
+    let refused = Request::Connect {
+        country: code("DE"),
+    };
+    assert_eq!(session.refusal(refused).code, ErrorCode::NoProxyForCountry);
+    session.ask(import("gate.decodo.com:10001:alice:s3cret"));
+    let Response::Countries { countries } = session.ask(Request::ListCountries) else {
+        panic!("no countries");
+    };
+    let facts = |wanted: &str| {
+        let mut entries = countries.iter();
+        let entry = entries.find(|entry| entry.country == Some(code(wanted)));
+        entry.map(|entry| (entry.sources, entry.on_request))
+    };
+    assert_eq!(facts("IL"), Some((2, false)));
+    assert_eq!(facts("DE"), Some((1, true)));
+    // The file keeps what the user pasted.
+    let Response::Config { document } = session.ask(Request::ExportConfig {
+        include_secrets: false,
+    }) else {
+        panic!("no configuration");
+    };
+    assert!(document.to_json().contains("\"username\": \"alice\""));
 }

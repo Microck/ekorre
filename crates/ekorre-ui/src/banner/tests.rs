@@ -1,6 +1,6 @@
 //! What each state may claim, and what it offers.
 
-use ekorre_core::{Resume, ipc::IpcError};
+use ekorre_core::{CountryVerdict, Resume, ipc::IpcError};
 
 use super::*;
 
@@ -536,4 +536,44 @@ fn where_the_app_can_help_every_problem_has_a_button_for_it() {
     }
     let banner = Banner::offline(&Problem::NotRunning, Setup::MoveFirst);
     assert_eq!(banner.main, Action::Quit);
+}
+
+/// The window leads with what websites see, and every button keeps to what the user picked.
+#[test]
+fn a_disputed_exit_changes_what_is_shown_and_not_what_was_picked() {
+    let country = |code: &str| code.parse::<CountryCode>().unwrap();
+    for mode in [Mode::Tunnel, Mode::SystemProxy] {
+        let show_exit = |seen: Option<CountryCode>, verdict| {
+            let mut state = connected(mode);
+            if let TunnelState::Connected { exit, .. } = &mut state {
+                *exit = Some(ExitObservation {
+                    ip: "198.51.100.24".parse().unwrap(),
+                    country: seen,
+                    verdict,
+                    observed_at: NOW,
+                });
+            }
+            show(state)
+        };
+        let disputed = show_exit(Some(country("IN")), CountryVerdict::Disputed);
+        assert_eq!(disputed.place, Some(country("IN")));
+        assert_eq!(
+            disputed.dispute.as_deref(),
+            Some("You picked Sweden, but websites see India.")
+        );
+        assert_eq!(disputed.country, Some(sweden()));
+
+        let unknown = show_exit(None, CountryVerdict::Unknown);
+        for banner in [&unknown, &show(connected(mode))] {
+            assert_eq!(banner.place, Some(sweden()));
+            assert_eq!(banner.dispute, None);
+        }
+        // A dispute is news and never a reason to disconnect or to offer something else.
+        assert_eq!(
+            disputed.switch_row,
+            Some(SwitchRow::SwitchOrReconnect(sweden()))
+        );
+        assert_eq!(disputed.main, unknown.main);
+        assert_eq!(disputed.look, unknown.look);
+    }
 }

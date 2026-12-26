@@ -11,7 +11,8 @@ use std::{
 };
 
 use ekorre_core::{
-    CountryEntry, Mode, Protection, SourceId, TunnelState, UnixMillis,
+    CountryEntry, CountryVerdict, ExitObservation, Mode, Protection, SourceId, TunnelState,
+    UnixMillis,
     ipc::{self, ClientMessage, Event, Lease, Outcome, Request, Response, ServerMessage, Status},
 };
 use serde_json::{Value, json};
@@ -70,7 +71,15 @@ fn answer(stream: &UnixStream, seen: &mpsc::Sender<Request>) {
                 status: Status::new(connected("SE")),
             },
             Request::ListCountries => Response::Countries {
-                countries: vec![entry(Some("DE")), entry(Some("SE")), entry(None)],
+                countries: vec![
+                    CountryEntry {
+                        on_request: true,
+                        ..entry(Some("AL"))
+                    },
+                    entry(Some("DE")),
+                    entry(Some("SE")),
+                    entry(None),
+                ],
             },
             Request::OpenLease { country } if country.as_str() == "DE" => Response::Lease {
                 lease: Lease {
@@ -107,6 +116,7 @@ fn entry(country: Option<&str>) -> CountryEntry {
         country: country.map(|code| code.parse().unwrap()),
         sources: 1,
         disputed: false,
+        on_request: false,
     }
 }
 
@@ -197,7 +207,10 @@ fn an_extension_pairs_lists_countries_and_opens_a_lease() {
     host.send(r#"{"id":2,"request":{"type":"list_countries"}}"#);
     assert_eq!(
         host.receive(),
-        ok(2, &json!({"type": "countries", "countries": ["DE", "SE"]}))
+        ok(
+            2,
+            &json!({"type": "countries", "countries": ["DE", "SE", "AL"]})
+        )
     );
     host.send(r#"{"id":3,"request":{"type":"open_lease","country":"DE"}}"#);
     let lease = json!({
@@ -230,6 +243,15 @@ fn events_are_passed_on_and_a_lost_daemon_can_come_back() {
     host.receive();
     let connection = daemon.connections.recv().unwrap();
 
+    let mut disputed = connected("DE");
+    if let TunnelState::Connected { exit, .. } = &mut disputed {
+        *exit = Some(ExitObservation {
+            ip: "198.51.100.24".parse().unwrap(),
+            country: Some("BE".parse().unwrap()),
+            verdict: CountryVerdict::Disputed,
+            observed_at: UnixMillis(0),
+        });
+    }
     let changes = [
         connected("SE"),
         TunnelState::Disconnecting,
@@ -238,6 +260,8 @@ fn events_are_passed_on_and_a_lost_daemon_can_come_back() {
             resume: None,
         },
         connected("DE"),
+        // The exit check answers after the connection is up.
+        disputed,
     ];
     for state in changes {
         let status = Status::new(state);
@@ -257,6 +281,9 @@ fn events_are_passed_on_and_a_lost_daemon_can_come_back() {
     };
     assert_eq!(host.receive(), changed(Protection::None, None));
     assert_eq!(host.receive(), changed(Protection::FullDevice, Some("DE")));
+    let mut other_country = changed(Protection::FullDevice, Some("DE"));
+    other_country["event"]["desktop"]["seen"] = json!("BE");
+    assert_eq!(host.receive(), other_country);
 
     let lease = LEASE_ID.parse().unwrap();
     send(

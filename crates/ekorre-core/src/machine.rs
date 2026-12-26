@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     config::{Mode, Settings},
     country::CountryCode,
-    observe::{ExitObservation, UpstreamFailure},
+    observe::{CountryVerdict, ExitObservation, UpstreamFailure},
     value::{SourceId, UnixMillis},
 };
 
@@ -54,6 +54,17 @@ impl TunnelState {
             | Self::Connected { country, .. }
             | Self::Blocked { country, .. } => Some(*country),
             Self::Disconnected { .. } | Self::Disconnecting | Self::Error { .. } => None,
+        }
+    }
+
+    /// The country that websites see, when the exit check found another one than
+    /// [`Self::country`]. `None` also while nothing is known.
+    pub fn disputed_country(&self) -> Option<CountryCode> {
+        match self {
+            Self::Connected {
+                exit: Some(exit), ..
+            } if exit.verdict == CountryVerdict::Disputed => exit.country,
+            _ => None,
         }
     }
 }

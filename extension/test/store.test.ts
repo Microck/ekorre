@@ -64,6 +64,20 @@ test("an import saves each proxy once", () => {
   expect(addProxies(first.saved, list).added).toBe(0);
 });
 
+test("a pasted line asks for the country of the choice, and is saved as it was pasted", () => {
+  const list = { text: "gate.decodo.com:10001:alice:s3cret\n203.0.113.7:8080:bob:pw", scheme: "http", country: "IL" } as const;
+  const { saved } = addProxies(EMPTY, list);
+  const [line, other] = saved.proxies;
+  expect(line?.credentials?.username).toBe("alice");
+  const login = (source: string | undefined, country: "IL" | "DE") => {
+    const proxy = resolveChoice(saved, { via: "own", source: source ?? "", country });
+    return "problem" in proxy ? proxy.problem : proxy.credentials;
+  };
+  expect(login(line?.id, "IL")).toEqual({ username: "user-alice-country-il", password: "s3cret" });
+  expect(login(line?.id, "DE")).toEqual({ username: "user-alice-country-de", password: "s3cret" });
+  expect(login(other?.id, "IL")).toEqual({ username: "bob", password: "pw" });
+});
+
 describe("an account", () => {
   /** What the account sends once it is saved, restored from a backup and connected. */
   function restoredProxy(account: ProviderAccount) {
@@ -166,8 +180,8 @@ describe("the popup", () => {
     choice: null,
     desktopCountries: null,
     sources: [
-      { id: "a1", label: "Decodo residential", isAccount: true, scheme: "http", username: "alice", countries: ["SE", "DE"] },
-      { id: "p1", label: "203.0.113.7:8080", isAccount: false, scheme: "http", username: null, countries: [] },
+      { id: "a1", label: "Decodo residential", isAccount: true, scheme: "http", username: "alice", countries: ["SE", "DE"], asksForCountry: false },
+      { id: "p1", label: "203.0.113.7:8080", isAccount: false, scheme: "http", username: null, countries: [], asksForCountry: false },
     ],
     blockWebRtc: true,
     webRtcProblem: null,
@@ -233,6 +247,30 @@ describe("the popup", () => {
     ]);
   });
 
+  test("offers every country through lines that ask for one, and the named one first", () => {
+    const line = (id: string, port: number): SourceView => ({
+      id,
+      label: `gate.decodo.com:${port}`,
+      isAccount: false,
+      scheme: "http",
+      username: "alice",
+      countries: ["IL"],
+      asksForCountry: true,
+    });
+    const next: View = { ...view, sources: [line("l1", 10_001), line("l2", 10_002)] };
+    expect(connectChoice(next)).toEqual({ via: "own", source: "l1", country: "IL" });
+    const entries = pickerGroups(next).flatMap((group) => group.entries);
+    // Both named ones, and each other country once.
+    expect(entries).toHaveLength(COUNTRIES.length + 1);
+    const used = new Set(entries.map(({ choice }) => choice.via === "own" && choice.source));
+    expect(used).toEqual(new Set(["l1", "l2"]));
+    // The list of the desktop app starts with the one that the user named.
+    expect(connectChoice({ ...view, sources: [], desktopCountries: ["IL", "AF"] })).toEqual({
+      via: "desktop",
+      country: "IL",
+    });
+  });
+
   test("uses the labels of the theme", () => {
     const situations: Array<Situation> = [
       { kind: "off" },
@@ -273,6 +311,14 @@ describe("the popup", () => {
       tone: "quiet",
     });
     expect(headline({ ...connected, situation: { kind: "desktop" } }).sentences).toEqual([]);
+    expect(
+      headline({ ...connected, choice: desktop, situation: { kind: "desktop", seen: "IN" } }),
+    ).toMatchObject({
+      country: "IN",
+      place: "India",
+      sentences: ["You picked Sweden, but websites see India."],
+      tone: "warning",
+    });
     const { sentences, tone } = headline({
       ...connected,
       isLoginRejected: true,

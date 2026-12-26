@@ -80,7 +80,7 @@ scripts/                   fetch-geoip.sh, test-netns.sh, test-e2e.sh
 | `crates/ekorre-cli` | core | networking |
 | `crates/ekorre-nmh` | core | networking, passwords |
 | `crates/ekorre-ui` | core, Rune | networking, tokio |
-| `extension/` | `fixtures/`, `provider-presets.json` | a second import grammar |
+| `extension/` | `fixtures/`, `provider-presets.json`, `provider-lines.json` | a second import grammar |
 
 A builder edits only the paths it owns. Phase 1 creates the root files with every dependency below, so later phases never edit the root `Cargo.toml`. `members = ["crates/*"]` fails for everyone if a crate folder exists without a `Cargo.toml`, so write the manifest before anything else in a new crate. Regenerate `Cargo.lock` on conflict. Do not merge it by hand. Cargo 1.100 warns about dependencies that a crate declares and does not use yet. Phase 1 declares them for every crate so that `Cargo.lock` is complete, and the warnings end as each crate lands. Before a crate is done, remove what it never used.
 
@@ -369,7 +369,12 @@ impl ProviderTemplate {
     pub fn uses_username(&self) -> bool;
     pub fn uses_password(&self) -> bool;
     pub fn uses_port(&self) -> bool;
+    pub fn has_host(&self, host: &str) -> bool;
+    pub fn picks_country_for(&self, proxy: &UpstreamProxy) -> bool;
+    pub fn plain_username<'a>(&self, username: &'a str) -> &'a str;
+    pub fn plain_password<'a>(&self, password: &'a str) -> &'a str;
 }
+pub fn random_country_notice(provider: &str) -> String;
 pub fn provider_presets() -> Vec<ProviderTemplate>;
 pub fn documented_ports_notice(provider: &str, ports: &[u16]) -> Option<String>;
 impl SessionToken { pub fn random() -> Self; } // and FromStr
@@ -388,6 +393,17 @@ impl AccountSpec {
 | `{port}` | `AccountSpec::port` |
 
 Expansion is one pass, so a brace inside a password is never read as a placeholder. When both `username` and `password` expand to empty strings, `resolve` produces `credentials: None` (for IP-whitelisted providers). `validate` rejects unknown placeholders, a stray `{` or `}`, a scheme in `scheme_endpoints` that is not in `schemes`, any listed scheme whose resolved form omits `{country}` and `{country_upper}`, `{session}` in `rotating`, any listed scheme in `sticky` that neither uses `{session}` nor has a different effective endpoint from `rotating` (for port-based sticky gateways), an empty `schemes`, and an endpoint that does not expand to `host:port`. Custom templates use the same struct and the same checks. `AccountSpec::validate` also refuses a scheme the template does not list, a missing port or sticky form that the account needs, and an empty country list. `fixtures/template-cases.json` holds cases for all of these.
+
+**Pasted lines that ask for a country.** `crates/ekorre-core/data/provider-lines.json` lists the presets whose gateway takes a country in a pasted login: the ports, the key of a session, and the keys that a country leaves alone. A preset gets an entry only where the provider documents that this works. For Decodo that is `gate.decodo.com` on 7000, 10000 and 10001 to 49999 ([ports](https://help.decodo.com/docs/residential-proxy-endpoints-and-ports), [a country with a port](https://help.decodo.com/docs/residential-proxy-user-pass-requests)).
+
+- `StaticProxy::resolve` writes the country into the username when it dials. The configuration keeps the pasted login, so lines that were saved earlier work the same way. Host, port, type and password never change.
+- Ekorre rewrites only a username that it can read in full: a bare name without `-`, or the prefix, a name, and `-key-value` parts that the file lists. Anything else, such as a city, a continent or another host, goes out as it was pasted. `fixtures/line-cases.json` holds the cases, and `extension/` runs them too.
+- Such a line serves every country. `group_by_country` lists all of them, with `on_request` for the ones that no proxy is set to. The country that the user set is only the first one to offer.
+- Decodo keeps the address of a session when the country changes. So the value of a session gets the country at its end, and the daemon prefers a port that has not served another country. With one sticky port, the old address can stay until the provider ends the session.
+
+A line on the gateway of a preset that names no country and that Ekorre cannot rewrite gets a random country (`picks_country_for`). The import form and `ekorre import --country` say so and offer an account. `plain_username` and `plain_password` take away what the template adds, so that the account form can start with the pasted login.
+
+**Order of the proxies for a country** (`Picker::in_order`), the strongest reason first: failed in the last ten minutes, the provider picks the country, the last exit check saw another country, a port that served another country, not set to this country by the user, and last the one that worked most recently. No reason takes a proxy off the list. The exit checks are remembered until the daemon stops, and the last probe counts until then.
 
 A sticky token lasts until the user disconnects or picks another country. Reconnecting after sleep or a dropped link reuses it.
 
@@ -732,6 +748,9 @@ pub struct CountryEntry {
     pub country: Option<CountryCode>,
     pub sources: u32,
     pub disputed: bool,
+    /// No proxy is set to this country, but Ekorre can ask a provider for it. Left out when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_request: bool,
 }
 
 /// What clients may see of a source. Never a password.
@@ -1222,9 +1241,15 @@ pub enum HostEvent {
     DaemonLost,
 }
 
-/// `country` is set only when the device is connected.
+/// `country` is the one that the user picked, and set only when the device is connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DesktopStatus { pub protection: Protection, pub country: Option<CountryCode> }
+pub struct DesktopStatus {
+    pub protection: Protection,
+    pub country: Option<CountryCode>,
+    /// The country that websites see, when the exit check found another one. Left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<CountryCode>,
+}
 ```
 
 <!-- wire: ExtensionMessage -->
@@ -1313,7 +1338,7 @@ Each note names the run of the browser that it belongs to, and `onStartup` remov
 
 | Desktop | Browser's country | Route |
 |---|---|---|
-| `full_device`, same country | same | `direct`, shown as "Using desktop connection" |
+| `full_device`, same country | same | `direct`, shown as "Using desktop connection". With `seen`, the popup shows that country and says that it is not the chosen one |
 | Anything else | chosen | A lease for that country |
 | `lease_ended` for the lease in use | chosen | `blocked` until a new lease for that country is open. If the daemon refuses one, `blocked` with its reason |
 | Host disconnected or `daemon_lost` | chosen | `blocked` until pairing returns or the user turns Ekorre off |
@@ -1414,6 +1439,8 @@ The mask is a safety claim. `banner::logo` takes it off whenever nothing is prot
 The header and the pin draw `icons/ekorre-{on,off}-small.svg`, and the page about Ekorre draws `icons/ekorre-{on,off}.svg`. Rune draws them at three times their size, which stays sharp on every common display scale. The tray takes only PNG.
 
 In system-proxy mode use `status.proxy-bypass` and never the word "protected". The missing kill switch, blocked traffic and direct traffic are always in view and never only in the details drawer.
+
+**Country.** `Banner::country` is the country that the user picked, and `Banner::place` is the one to show. They differ only when the exit check disputes the choice (`TunnelState::disputed_country`): the map, the pin, the title, the tray and `ekorre status` then name the country that websites see. Reconnect, the list of countries and the check of the proxy keep the choice. A dispute never disconnects or starts a failover.
 
 **Lists.** When the daemon refuses to give the proxies or countries, show its reason in their place. An empty list means that nothing is set up, and must never stand for an error.
 

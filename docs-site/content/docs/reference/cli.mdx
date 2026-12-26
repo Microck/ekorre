@@ -50,7 +50,7 @@ ekorre import [FILE] [--scheme SCHEME] [--country CC] [--dry-run] [--json]
 | --- | --- | --- |
 | `FILE` | `-` (stdin) | Path to a proxy list file, or `-` to read standard input. |
 | `--scheme <SCHEME>` | `http` | Protocol for lines without an explicit scheme (`http`, `https`, `socks4`, or `socks5`). |
-| `--country <CC>` | None | Two-letter ISO 3166-1 country code (or `XK`) applied to every parsed proxy. Omit to detect via `ekorre probe`. |
+| `--country <CC>` | None | Two-letter ISO 3166-1 country code (or `XK`) to ask the provider for where Ekorre can, or else the one the proxies are in. Omit to detect via `ekorre probe`. |
 | `--dry-run` | Off | Preview parsed, ambiguous, and invalid rows without saving. |
 | `--json` | Off | Print JSON `Response::ImportReport`. |
 
@@ -95,7 +95,7 @@ ekorre sources [--json]
 
 ### `ekorre countries`
 
-List available exit countries, proxy counts, and any disputed GeoIP status. Static proxies without a country appear under `-`.
+List available exit countries, proxy counts, and any disputed GeoIP status. Static proxies without a country appear under `-`. If Ekorre can ask a provider for any country, one line below the table says so.
 
 ```sh
 ekorre countries [--json]

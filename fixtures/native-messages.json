@@ -12,6 +12,7 @@
     {"kind": "response", "id": 1, "outcome": {"ok": {"type": "done"}}},
     {"kind": "response", "id": 2, "outcome": {"error": {"code": "no_proxy_for_country", "message": "No proxy is set up for Sweden."}}},
     {"kind": "event", "event": {"type": "desktop_changed", "desktop": {"protection": "blocking", "country": null}}},
+    {"kind": "event", "event": {"type": "desktop_changed", "desktop": {"protection": "full_device", "country": "IL", "seen": "IN"}}},
     {"kind": "event", "event": {"type": "lease_ended", "lease": "0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11"}},
     {"kind": "event", "event": {"type": "daemon_lost"}}
   ],

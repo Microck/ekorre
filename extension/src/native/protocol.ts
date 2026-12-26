@@ -23,10 +23,12 @@ export interface ExtensionMessage {
 
 const PROTECTIONS = ["full_device", "proxy_aware_apps_only", "blocking", "none"] as const;
 
-/** `country` is set only when the device is connected. */
+/** `country` is the one that the user picked, and set only when the device is connected. */
 export interface DesktopStatus {
   readonly protection: (typeof PROTECTIONS)[number];
   readonly country: CountryCode | null;
+  /** The country that websites see, when the exit check found another one. */
+  readonly seen?: CountryCode;
 }
 
 /** One loopback port with a login that is made for it and works nowhere else. */
@@ -136,9 +138,15 @@ function readDesktop(value: unknown): DesktopStatus | null {
   if (!isRecord(value)) {
     return null;
   }
-  const { country } = value;
+  const { country, seen } = value;
   const protection = PROTECTIONS.find((known) => known === value["protection"]);
-  return protection && (country === null || isCountryCode(country)) ? { protection, country } : null;
+  if (!protection || (country !== null && !isCountryCode(country))) {
+    return null;
+  }
+  if (seen === undefined) {
+    return { protection, country };
+  }
+  return isCountryCode(seen) ? { protection, country, seen } : null;
 }
 
 function readLease(value: unknown): Lease | null {

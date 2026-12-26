@@ -547,6 +547,7 @@ mod tests {
                             country: Some("SE".parse().unwrap()),
                             sources: 1,
                             disputed: false,
+                            on_request: false,
                         }],
                     })
                 } else {

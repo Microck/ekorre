@@ -697,3 +697,28 @@ fn protection_is_claimed_only_where_it_is_certain() {
         assert_eq!(protection(&state), expected, "{state:?}");
     }
 }
+
+#[test]
+fn only_a_disputed_exit_names_another_country() {
+    let connected = |exit| TunnelState::Connected {
+        country: country("IL"),
+        mode: Mode::Tunnel,
+        source: source(),
+        exit,
+        since: NOW,
+    };
+    let seen = |country, verdict| {
+        connected(Some(ExitObservation {
+            country,
+            verdict,
+            ..exit().unwrap()
+        }))
+        .disputed_country()
+    };
+    let india = Some(country("IN"));
+    assert_eq!(seen(india, CountryVerdict::Disputed), india);
+    assert_eq!(seen(india, CountryVerdict::Match), None);
+    assert_eq!(seen(india, CountryVerdict::Unknown), None);
+    assert_eq!(seen(None, CountryVerdict::Unknown), None);
+    assert_eq!(connected(None).disputed_country(), None);
+}

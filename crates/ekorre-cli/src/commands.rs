@@ -9,13 +9,13 @@ use std::{
 };
 
 use ekorre_core::{
-    AccountSpec, ConfigExport, CountryCode, ImportOutcome, ImportRow, Mode, ProviderTemplate,
-    Scheme, Secret, SessionMode, Settings, SourceId, SourceView, TunnelState, UnixMillis,
-    documented_ports_notice,
+    AccountSpec, ConfigExport, CountryCode, ImportOutcome, ImportRow, Mode, ParsedOutcome,
+    ProviderTemplate, Scheme, Secret, SessionMode, Settings, SourceId, SourceView, TunnelState,
+    UnixMillis, documented_ports_notice,
     ipc::{
         Client, ClientError, ErrorCode, Event, Events, IpcAddress, NewAccount, Response, Status,
     },
-    provider_presets, write_private_file,
+    parse_list, provider_presets, random_country_notice, write_private_file,
 };
 use uuid::Uuid;
 
@@ -123,9 +123,13 @@ pub fn run(
             output,
         } => {
             let text = Secret::new(read_text(&file, "Paste one proxy per line")?);
+            let hint = country.and_then(|country| country_hint(&text, scheme, country));
             let (client, _events) = Client::connect(address)?;
             let rows = client.import(text, scheme, country, dry_run)?;
             show_import(out, rows, scheme, dry_run, output.json)?;
+            if let Some(hint) = hint {
+                eprintln!("{hint}");
+            }
         }
         Command::Account(AccountCommand::Add(account)) => add_account(address, account, out)?,
         Command::Sources { output } => {
@@ -337,6 +341,22 @@ fn apply(changes: &SettingChanges, settings: &mut Settings) {
     if let Some(url) = &changes.exit_check_url {
         settings.exit_check_url.clone_from(url);
     }
+}
+
+/// What to do instead, when `--country` cannot work because the provider picks the country.
+fn country_hint(text: &Secret, scheme: Scheme, country: CountryCode) -> Option<String> {
+    let rows = parse_list(text.expose(), scheme);
+    let preset = provider_presets().into_iter().find(|preset| {
+        rows.iter().any(|row| {
+            matches!(&row.outcome, ParsedOutcome::Parsed(proxy) if preset.picks_country_for(proxy))
+        })
+    })?;
+    Some(format!(
+        "{} --country only labels them. Add your account to choose countries: ekorre account add \
+         --template {} --username NAME --country {country}",
+        random_country_notice(&preset.name),
+        preset.id
+    ))
 }
 
 fn show_import(

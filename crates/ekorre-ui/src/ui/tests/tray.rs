@@ -69,6 +69,8 @@ fn the_tray_follows_the_state_and_says_what_quitting_leaves() {
         tray::view(&open("system-proxy", NORMAL).state).tooltip,
         "Ekorre: Partly connected, Sweden"
     );
+    let disputed = tray::view(&open("connected-disputed", NORMAL).state);
+    assert_eq!(disputed.tooltip, "Ekorre: Connected, Belgium");
 }
 
 #[test]

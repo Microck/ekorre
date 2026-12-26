@@ -93,9 +93,13 @@ pub fn serve(
             (ExtensionRequest::ListCountries {}, Some(session)) => session
                 .client
                 .list_countries()
-                // The extension offers countries by name, so it has no use for the unknown group.
-                .map(|entries| HostResponse::Countries {
-                    countries: entries.iter().filter_map(|entry| entry.country).collect(),
+                // The extension offers countries by name, so it has no use for the unknown group. It
+                // starts with the first, which must be one that the user named.
+                .map(|mut entries| {
+                    entries.sort_by_key(|entry| entry.on_request);
+                    HostResponse::Countries {
+                        countries: entries.iter().filter_map(|entry| entry.country).collect(),
+                    }
                 })
                 .map_err(describe),
             (ExtensionRequest::OpenLease { country }, Some(session)) => session
@@ -196,6 +200,7 @@ fn desktop_status(status: &Status) -> DesktopStatus {
             TunnelState::Connected { country, .. } => Some(country),
             _ => None,
         },
+        seen: status.state.disputed_country(),
     }
 }
 

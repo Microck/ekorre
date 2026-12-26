@@ -18,6 +18,8 @@ export interface SourceView {
   readonly username: string | null;
   /** Empty when the user set none. */
   readonly countries: ReadonlyArray<CountryCode>;
+  /** Whether Ekorre can ask the provider for any other country through this proxy. */
+  readonly asksForCountry: boolean;
 }
 
 export interface View {

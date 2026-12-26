@@ -1,6 +1,6 @@
 //! Provider formats are data. Nothing in this module knows a provider by name.
 
-use std::{collections::BTreeMap, iter, str::FromStr};
+use std::{collections::BTreeMap, iter, str::FromStr, sync::LazyLock};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::{
     config::{AccountSpec, SessionMode},
     country::CountryCode,
-    import::split_endpoint,
+    import::{split_endpoint, split_host},
     value::{Credentials, Scheme, Secret, UpstreamProxy},
 };
 
@@ -23,6 +23,23 @@ pub struct ProviderTemplate {
     /// Ports the provider documents as open by default. Empty means unknown.
     pub documented_ports: Vec<u16>,
     pub docs_url: Option<String>,
+}
+
+/// Which pasted lines of a preset can ask for a country, and what their username may hold beside the
+/// one in the rotating form. Every such part has the form `-key-value`. A preset has one only where
+/// the provider documents that this works, because any other login must stay as it is.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LineFormat {
+    /// The ID of the preset.
+    preset: String,
+    /// The first and last port of each range where the gateway reads the country in a login.
+    ports: Vec<(u16, u16)>,
+    /// The key that keeps one address. The provider keeps it also when the country changes, so
+    /// each country gets a session of its own.
+    session: String,
+    /// Keys that a country leaves alone.
+    others: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -100,10 +117,126 @@ impl FromStr for SessionToken {
     }
 }
 
-/// The templates that ship with Ekorre. `extension/` reads the same file.
-pub fn provider_presets() -> Vec<ProviderTemplate> {
+static PRESETS: LazyLock<Vec<ProviderTemplate>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../data/provider-presets.json"))
         .expect("the embedded presets are valid, and a test checks them")
+});
+
+/// Apart from the presets, because an account keeps a copy of its template and has no use for this.
+static LINES: LazyLock<Vec<LineFormat>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../data/provider-lines.json"))
+        .expect("the embedded line formats are valid, and a test checks them")
+});
+
+/// The templates that ship with Ekorre. `extension/` reads the same file.
+pub fn provider_presets() -> Vec<ProviderTemplate> {
+    PRESETS.clone()
+}
+
+/// A pasted login that Ekorre understands in full, so that it can ask for another country without
+/// touching anything else. `extension/` does the same, and `fixtures/line-cases.json` holds both to
+/// it.
+pub(crate) struct ProviderLine<'a> {
+    template: &'static ProviderTemplate,
+    format: &'static LineFormat,
+    name: &'a str,
+    /// The one that the login names now.
+    pub country: Option<CountryCode>,
+    /// The other keys with their values, in the order of the login.
+    others: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> ProviderLine<'a> {
+    /// `None` for every login with a part that the preset does not list, such as a city. A country
+    /// beside it could contradict it.
+    pub fn read(scheme: Scheme, host: &str, port: u16, username: Option<&'a str>) -> Option<Self> {
+        let username = username?;
+        LINES.iter().find_map(|format| {
+            let template = PRESETS.iter().find(|preset| preset.id == format.preset)?;
+            let is_open = |(first, last): &(u16, u16)| (*first..=*last).contains(&port);
+            if !template.schemes.contains(&scheme)
+                || !template.has_host(host)
+                || !format.ports.iter().any(is_open)
+            {
+                return None;
+            }
+            let own_form = additions(&template.rotating.username);
+            let [(before, _), (country_key, _), ..] = own_form[..] else {
+                return None;
+            };
+            let after_prefix = username.strip_prefix(before);
+            let mut parts = after_prefix.unwrap_or(username).split('-');
+            let name = parts.next().filter(|name| !name.is_empty())?;
+            let mut line = Self {
+                template,
+                format,
+                name,
+                country: None,
+                others: Vec::new(),
+            };
+            while let Some(key) = parts.next() {
+                // Without the prefix the provider reads the whole username as a name.
+                after_prefix?;
+                let value = parts.next().filter(|value| !value.is_empty())?;
+                if key == country_key.trim_matches('-') && line.country.is_none() {
+                    line.country = Some(value.parse().ok()?);
+                } else if (key == format.session || format.others.iter().any(|known| known == key))
+                    && line.others.iter().all(|(known, _)| *known != key)
+                {
+                    line.others.push((key, value));
+                } else {
+                    return None;
+                }
+            }
+            Some(line)
+        })
+    }
+
+    pub fn username_for(&self, country: CountryCode) -> String {
+        let values = Values {
+            username: self.name,
+            password: "",
+            country,
+            session: "",
+            port: None,
+        };
+        let mut username = values
+            .expand(&self.template.rotating.username)
+            .expect("the embedded presets are valid, and a test checks them");
+        for (key, value) in &self.others {
+            username.push_str(&format!("-{key}-{value}"));
+            if *key == self.format.session {
+                username.push_str(&country.as_str().to_ascii_lowercase());
+            }
+        }
+        username
+    }
+}
+
+/// Whether the provider picks the country for a single proxy, because it goes to the gateway of a
+/// preset and neither its login nor Ekorre can ask for one. Without `password`, a provider that reads
+/// the country there gets the benefit of the doubt.
+pub(crate) fn leaves_country_open(
+    scheme: Scheme,
+    host: &str,
+    port: u16,
+    username: Option<&str>,
+    password: Option<&Secret>,
+) -> bool {
+    ProviderLine::read(scheme, host, port, username).is_none()
+        && PRESETS.iter().any(|preset| {
+            preset.has_host(host)
+                && !preset.forms().any(|form| {
+                    asks_for_country(&form.username, username.unwrap_or_default())
+                        || match password {
+                            Some(password) => asks_for_country(&form.password, password.expose()),
+                            None => {
+                                uses(&form.password, Placeholder::Country)
+                                    || uses(&form.password, Placeholder::CountryUpper)
+                            }
+                        }
+                })
+        })
 }
 
 impl ProviderTemplate {
@@ -153,6 +286,58 @@ impl ProviderTemplate {
                 .sticky
                 .as_ref()
                 .is_some_and(|sticky| sticky.uses(placeholder))
+    }
+
+    /// Whether `host` is the gateway of this provider. An endpoint with a placeholder in its host
+    /// never is, because such a host already names the country.
+    pub fn has_host(&self, host: &str) -> bool {
+        self.forms()
+            .flat_map(EndpointTemplate::endpoints)
+            .filter_map(|endpoint| split_host(endpoint).ok())
+            .any(|(gateway, _)| gateway.eq_ignore_ascii_case(host))
+    }
+
+    /// Whether this provider will pick the country for `proxy`, because it is the provider's gateway,
+    /// and neither the login nor Ekorre can ask for one there.
+    pub fn picks_country_for(&self, proxy: &UpstreamProxy) -> bool {
+        let login = proxy.credentials.as_ref();
+        let no_password = Secret::new("");
+        self.has_host(&proxy.host)
+            && leaves_country_open(
+                proxy.scheme,
+                &proxy.host,
+                proxy.port,
+                login.map(|login| login.username.as_str()),
+                Some(login.map_or(&no_password, |login| &login.password)),
+            )
+    }
+
+    /// The account's own username in one that was made for the gateway: "alice" in
+    /// "user-alice-session-1". A name without anything from the template stays as it is.
+    pub fn plain_username<'a>(&self, username: &'a str) -> &'a str {
+        self.plain(username, Placeholder::Username, |form| &form.username)
+    }
+
+    /// The same for the password, where some providers put the country and the session.
+    pub fn plain_password<'a>(&self, password: &'a str) -> &'a str {
+        self.plain(password, Placeholder::Password, |form| &form.password)
+    }
+
+    /// The two forms add different things, so the shorter result is the one with nothing left.
+    fn plain<'a>(
+        &self,
+        text: &'a str,
+        own: Placeholder,
+        template: impl Fn(&EndpointTemplate) -> &str,
+    ) -> &'a str {
+        self.forms()
+            .map(|form| without_additions(template(form), own, text))
+            .min_by_key(|plain| plain.len())
+            .unwrap_or(text)
+    }
+
+    fn forms(&self) -> impl Iterator<Item = &EndpointTemplate> {
+        iter::once(&self.rotating).chain(&self.sticky)
     }
 
     /// Checks everything that both forms share.
@@ -309,6 +494,80 @@ fn uses(template: &str, placeholder: Placeholder) -> bool {
     segments(template).is_ok_and(|segments| segments.iter().any(is_it))
 }
 
+/// Each text of a template with the placeholder that follows it. Only the last can have none.
+fn additions(template: &str) -> Vec<(&str, Option<Placeholder>)> {
+    let mut additions = Vec::new();
+    for segment in segments(template).unwrap_or_default() {
+        match (segment, additions.last_mut()) {
+            (Segment::Text(text), _) => additions.push((text, None)),
+            (Segment::Placeholder(placeholder), Some((_, follows))) => *follows = Some(placeholder),
+            // `segments` starts with a text, even if it is empty.
+            (Segment::Placeholder(_), None) => {}
+        }
+    }
+    additions
+}
+
+fn asks_for_country(template: &str, login: &str) -> bool {
+    additions(template)
+        .into_iter()
+        .filter(|(_, follows)| {
+            matches!(
+                follows,
+                Some(Placeholder::Country | Placeholder::CountryUpper)
+            )
+        })
+        .any(|(label, _)| {
+            login
+                .match_indices(label)
+                .any(|(at, _)| starts_with_country(&login[at + label.len()..]))
+        })
+}
+
+/// In either case, because providers take both.
+fn starts_with_country(text: &str) -> bool {
+    first_word(text).parse::<CountryCode>().is_ok()
+}
+
+fn first_word(text: &str) -> &str {
+    let end = text.find(|c: char| !c.is_ascii_alphanumeric());
+    &text[..end.unwrap_or(text.len())]
+}
+
+/// Takes away what `template` writes before the account's `own` text, and everything from the first
+/// thing that it writes after it.
+fn without_additions<'a>(template: &str, own: Placeholder, text: &'a str) -> &'a str {
+    let additions = additions(template);
+    let Some(own) = additions
+        .iter()
+        .position(|(_, follows)| *follows == Some(own))
+    else {
+        return text;
+    };
+    let text = text.strip_prefix(additions[own].0).unwrap_or(text);
+    let end = additions[own + 1..]
+        .iter()
+        .filter_map(|(label, follows)| {
+            let mut places = text.match_indices(label).map(|(at, _)| at);
+            if label.contains(|c: char| c.is_ascii_alphabetic()) {
+                return places.next();
+            }
+            // A bare "-" is in many names, so there only the value can tell.
+            places.find(|at| {
+                let value = &text[at + label.len()..];
+                match follows {
+                    Some(Placeholder::Country | Placeholder::CountryUpper) => {
+                        starts_with_country(value)
+                    }
+                    Some(Placeholder::Session) => first_word(value).parse::<SessionToken>().is_ok(),
+                    _ => false,
+                }
+            })
+        })
+        .min();
+    &text[..end.unwrap_or(text.len())]
+}
+
 struct Values<'a> {
     username: &'a str,
     password: &'a str,
@@ -344,6 +603,11 @@ impl Values<'_> {
     fn expand_endpoint(&self, template: &str) -> Result<(String, u16), TemplateError> {
         split_endpoint(&self.expand(template)?).map_err(|_| TemplateError::BadEndpoint)
     }
+}
+
+/// What a client shows when [`ProviderTemplate::picks_country_for`] is true for a proxy in a list.
+pub fn random_country_notice(provider: &str) -> String {
+    format!("{provider} picks a random country for these lines.")
 }
 
 /// What a client shows before it uses an account, because a provider that closes ports breaks some

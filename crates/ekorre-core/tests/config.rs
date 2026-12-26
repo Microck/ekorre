@@ -313,20 +313,20 @@ fn a_static_proxy_resolves_with_the_password_from_the_secret_store() {
     assert_eq!(ProxySource::Static(proxy.clone()).id(), id());
 
     let login = proxy
-        .resolve(Some(&Secret::new("s3cret")))
+        .resolve(Some(&Secret::new("s3cret")), None)
         .credentials
         .unwrap();
     assert_eq!(
         (login.username.as_str(), login.password.expose()),
         ("alice", "s3cret")
     );
-    let login = proxy.resolve(None).credentials.unwrap();
+    let login = proxy.resolve(None, None).credentials.unwrap();
     assert_eq!(
         (login.username.as_str(), login.password.expose()),
         ("alice", "")
     );
     proxy.username = None;
-    let upstream = proxy.resolve(None);
+    let upstream = proxy.resolve(None, None);
     assert_eq!(upstream.credentials, None);
     assert_eq!(
         (upstream.host.as_str(), upstream.port),

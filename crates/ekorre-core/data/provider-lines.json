@@ -1,0 +1,8 @@
+[
+  {
+    "preset": "decodo-residential",
+    "ports": [[7000, 7000], [10000, 49999]],
+    "session": "session",
+    "others": ["sessionduration"]
+  }
+]

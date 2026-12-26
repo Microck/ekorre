@@ -65,18 +65,30 @@ export function headline(view: View): Headline {
         sentences: ["Traffic stays blocked until the connection is ready."],
         disconnect: "Cancel",
       };
-    case "connected":
-    case "desktop": {
-      // The desktop tunnel has no such gaps, because it carries every window.
-      const missing = situation.kind === "desktop" ? [] : gaps(view);
-      const scope = situation.kind === "desktop" ? [] : ["Only this browser uses the proxy."];
+    case "connected": {
+      const missing = gaps(view);
       return {
         ...base,
         ...addressOf(view),
         status: "connected",
         title: "Connected",
-        sentences: [...scope, ...missing],
+        sentences: ["Only this browser uses the proxy.", ...missing],
         tone: missing.length > 0 ? "warning" : "quiet",
+      };
+    }
+    // The desktop tunnel has no such gaps, because it carries every window.
+    case "desktop": {
+      const now = { ...base, ...addressOf(view), status: "connected", title: "Connected" } as const;
+      const { seen } = situation;
+      if (!seen) {
+        return { ...now, sentences: [], tone: "quiet" };
+      }
+      return {
+        ...now,
+        country: seen,
+        place: countryName(seen),
+        sentences: [`You picked ${base.place}, but websites see ${countryName(seen)}.`],
+        tone: "warning",
       };
     }
     case "blocked":
@@ -100,15 +112,21 @@ export function headline(view: View): Headline {
 
 /** What the Connect button uses: the last choice while it still exists, or else the first entry. */
 export function connectChoice(view: View): Choice | null {
-  const { choice, situation } = view;
+  const { choice, situation, sources, desktopCountries } = view;
   const entries = pickerGroups(view).flatMap((group) => group.entries);
+  // Not one that the user never named, although Ekorre could ask for it. The desktop app starts its
+  // list with the countries that the user named there.
+  const isNamed = ({ choice: { country, ...via } }: PickerEntry): boolean =>
+    via.via === "desktop"
+      ? country === desktopCountries?.[0]
+      : country === null || sources.some(({ id, countries }) => id === via.source && countries.includes(country));
   // The countries of the desktop app arrive a moment after the popup opens, so their absence says
   // nothing about the choice.
   const isUsable =
     situation.kind !== "off" ||
     choice?.via === "desktop" ||
     entries.some((entry) => isSameChoice(entry.choice, choice));
-  return isUsable ? choice : (entries[0]?.choice ?? null);
+  return isUsable ? choice : ((entries.find(isNamed) ?? entries[0])?.choice ?? null);
 }
 
 function addressOf(view: View): Pick<Headline, "address" | "isEndpoint"> {
@@ -175,6 +193,10 @@ export interface PickerGroup {
   readonly entries: ReadonlyArray<PickerEntry>;
 }
 
+function ownEntry({ id, label }: SourceView, country: CountryCode): PickerEntry {
+  return { choice: { via: "own", source: id, country }, label: countryName(country), note: label };
+}
+
 /** Everything that the user can connect to, sorted by country. */
 export function pickerGroups({ desktopCountries, sources }: View): Array<PickerGroup> {
   const desktop = (desktopCountries ?? [])
@@ -184,15 +206,22 @@ export function pickerGroups({ desktopCountries, sources }: View): Array<PickerG
       label: countryName(country),
       note: "",
     }));
-  const own = sources.flatMap(({ id, label, countries }): Array<PickerEntry> =>
-    countries.length === 0
+  const own = sources.flatMap((source): Array<PickerEntry> => {
+    const { id, label, countries, asksForCountry } = source;
+    return countries.length === 0 && !asksForCountry
       ? [{ choice: { via: "own", source: id, country: null }, label, note: "Country not set" }]
-      : countries.map((country) => ({
-          choice: { via: "own", source: id, country },
-          label: countryName(country),
-          note: label,
-        })),
-  );
+      : countries.map((country) => ownEntry(source, country));
+  });
+  // Each other country gets one line, and not the same one for all of them: a provider can keep the
+  // address of a port when the country in the login changes.
+  const asking = sources.filter(({ asksForCountry }) => asksForCountry);
+  const named = new Set(asking.flatMap(({ countries }) => countries));
+  COUNTRIES.filter((country) => !named.has(country)).forEach((country, index) => {
+    const source = asking[index % asking.length];
+    if (source) {
+      own.push(ownEntry(source, country));
+    }
+  });
   return [
     { title: "Desktop app", entries: desktop },
     { title: "This browser", entries: own.toSorted((a, b) => a.label.localeCompare(b.label, "en")) },

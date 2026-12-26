@@ -70,7 +70,13 @@ impl Store {
         &self.probes
     }
 
-    /// The countries that a source serves now. Empty for one that is gone or still unknown.
+    /// Whether a source leads to `country` now. False for one that is gone.
+    pub fn serves(&self, id: SourceId, country: CountryCode) -> bool {
+        self.source(id)
+            .is_some_and(|source| source.serves(country, self.probes.get(&id)))
+    }
+
+    /// The countries that a source is listed under. Empty for one that is gone or still unknown.
     pub fn countries_of(&self, id: SourceId) -> Vec<CountryCode> {
         self.source(id)
             .map(|source| source.countries(self.probes.get(&id)))
@@ -104,7 +110,7 @@ impl Store {
     ) -> Result<UpstreamProxy, IpcError> {
         let secret = self.secret(source.id())?;
         match source {
-            ProxySource::Static(proxy) => Ok(proxy.resolve(secret.as_ref())),
+            ProxySource::Static(proxy) => Ok(proxy.resolve(secret.as_ref(), Some(country))),
             ProxySource::Account(account) => {
                 let password = secret.unwrap_or_else(|| Secret::new(""));
                 account
@@ -177,7 +183,7 @@ impl Store {
                 ProxySource::Static(proxy) => Some(proxy),
                 ProxySource::Account(_) => None,
             })
-            .map(|proxy| Ok(proxy.resolve(self.secret(proxy.id)?.as_ref())))
+            .map(|proxy| Ok(proxy.resolve(self.secret(proxy.id)?.as_ref(), None)))
             .collect()
     }
 

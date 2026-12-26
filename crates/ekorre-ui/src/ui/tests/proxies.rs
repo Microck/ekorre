@@ -76,10 +76,10 @@ fn an_account_is_sent_only_when_it_is_complete() {
 
 #[test]
 fn after_adding_the_next_step_is_on_screen() {
-    let add = |chosen: Option<&str>| {
+    let add = |line: &str, chosen: Option<&str>| {
         let mut window = open("paste-empty", NORMAL);
         window.update(|state, _| {
-            state.import.text = TextEdit::new("203.0.113.7:8080:alice:s3cret");
+            state.import.text = TextEdit::new(line);
             state.import.country = chosen.map(country);
             state.import.refresh();
         });
@@ -94,10 +94,13 @@ fn after_adding_the_next_step_is_on_screen() {
         );
         (window.state.page(), words(&window))
     };
-    let (page, text) = add(Some("SE"));
+    let plain = "203.0.113.7:8080:alice:s3cret";
+    let (page, text) = add(plain, Some("SE"));
     assert_eq!(page, None);
     assert!(text.contains("Added 1 proxy."), "{text}");
-    let (page, text) = add(None);
+    let asking = "gate.decodo.com:10001:alice:s3cret";
+    assert_eq!(add(asking, None).0, Some(Page::Countries));
+    let (page, text) = add(plain, None);
     assert_eq!(page, Some(Page::Proxies));
     assert!(
         text.contains("Added 1 proxy. Set a country to connect."),
@@ -199,4 +202,77 @@ fn the_example_shows_the_endpoint_of_the_chosen_type() {
     scroll_and_click(&mut window, "account-scheme-2");
     window.frame(0.0);
     assert!(words(&window).contains("brd.superproxy.io:22228 as "));
+}
+
+#[test]
+fn lines_whose_country_the_provider_picks_lead_to_a_filled_account_form() {
+    let mut window = open("paste-random-country", NORMAL);
+    let notice = "Oxylabs residential picks a random country for these lines. Add your account to \
+                  choose countries.";
+    assert!(words(&window).contains(notice));
+    scroll_and_click(&mut window, "open-account");
+    window.frame(0.0);
+    assert_eq!(window.state.page(), Some(Page::Account));
+
+    let form = &window.state.account;
+    assert_eq!(form.template().id, "oxylabs-residential");
+    assert_eq!(form.scheme, ekorre_core::Scheme::Http);
+    assert_eq!(form.username.text, "alice");
+    assert_eq!(form.countries, [country("IL")].into());
+    let account = form.build().unwrap();
+    assert_eq!(account.password.expose(), "s3cret");
+    // Neither on screen nor for a screen reader.
+    assert!(!words(&window).contains("s3cret"));
+    assert!(!format!("{:?}", window.elements()).contains("s3cret"));
+    assert!(!window.accessibility_json().to_string().contains("s3cret"));
+
+    key(&mut window, Key::Escape);
+    assert_eq!(window.state.page(), Some(Page::Paste));
+    assert_eq!(focused(&window).as_deref(), Some("open-account"));
+}
+
+#[test]
+fn lines_that_choose_their_country_get_no_notice() {
+    let mut window = open("paste-random-country", NORMAL);
+    for line in [
+        "pr.oxylabs.io:7777:customer-alice-cc-IL:s3cret",
+        "gate.decodo.com:10001:alice:s3cret",
+        "203.0.113.7:8080:alice:s3cret",
+    ] {
+        window.update(|state, _| {
+            state.import.text = TextEdit::new(line);
+            state.import.refresh();
+        });
+        window.frame(0.0);
+        assert!(window.find("open-account").is_none(), "{line}");
+    }
+}
+
+#[test]
+fn a_pasted_country_is_asked_for_and_becomes_the_one_to_connect_to() {
+    let mut window = open("paste-any-country", NORMAL);
+    let text = words(&window);
+    assert!(
+        text.contains("Ekorre asks the provider for this country."),
+        "{text}"
+    );
+    assert!(!text.contains("Only a label."), "{text}");
+    // One other proxy in the list, and the country is only a label again.
+    window.update(|state, _| {
+        let list = format!("{}203.0.113.7:8080", state.import.text.text);
+        state.import.text = TextEdit::new(list);
+        state.import.refresh();
+    });
+    window.frame(0.0);
+    assert!(words(&window).contains("Only a label."));
+
+    let rows = parse_list(&window.state.import.text.text, window.state.import.scheme)
+        .iter()
+        .map(ImportRow::from)
+        .collect();
+    apply(
+        &mut window,
+        Update::Reply(Task::Import, Ok(Reply::Imported(rows))),
+    );
+    assert_eq!(window.state.chosen, Some(country("IL")));
 }

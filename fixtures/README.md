@@ -6,6 +6,7 @@ Both Rust (`crates/ekorre-core/tests`) and TypeScript (`extension/`) test agains
 | --- | --- |
 | `import-cases.json` | Proxy list inputs and expected parsed, ambiguous, or invalid rows (section 4.2) |
 | `template-cases.json` | Valid, unresolvable, and invalid provider templates (section 4.3) |
+| `line-cases.json` | Pasted usernames and the ones that ask for a country, or `null` for a login that stays as it is (section 4.3) |
 | `ipc-messages.json` | Every IPC request, response, and event between clients and `ekorred` (section 5) |
 | `native-messages.json` | Valid native messaging frames and malformed/forbidden frames the host must reject (section 7) |
 

@@ -361,7 +361,11 @@ impl State {
         match &self.online()?.inventory {
             Ok(Inventory { countries, .. }) => picked
                 .find(|wanted| countries.iter().any(|entry| entry.country == Some(*wanted)))
-                .or_else(|| countries.iter().find_map(|entry| entry.country)),
+                .or_else(|| {
+                    // Not one that the user never named, although Ekorre could ask for it.
+                    let mut named = countries.iter().filter(|entry| !entry.on_request);
+                    named.find_map(|entry| entry.country)
+                }),
             // The daemon may still know the way there, and it says so if not.
             Err(_) => picked.next(),
         }
@@ -522,15 +526,23 @@ impl State {
                     .iter()
                     .filter(|row| matches!(row.outcome, ImportOutcome::Parsed { .. }))
                     .count();
-                let has_country = self.import.country.is_some();
+                let country = self.import.country.filter(|_| saved > 0);
+                // Such proxies need no country of their own, only one to connect to.
+                let next_page = if self.import.asks_for_country() {
+                    Page::Countries
+                } else {
+                    Page::Proxies
+                };
+                // "Connect" goes there next.
+                self.chosen = country.or(self.chosen);
                 self.import.keep_unsaved(&rows);
                 let added = proxies(saved);
-                if saved == rows.len() && has_country {
+                if saved == rows.len() && country.is_some() {
                     // The main view has "Connect". Adding a proxy does not connect.
                     self.leave_for(vec![]);
                     self.tell(format!("Added {added}."), tx);
                 } else if saved == rows.len() {
-                    self.leave_for(vec![Page::Proxies]);
+                    self.leave_for(vec![next_page]);
                     self.tell(format!("Added {added}. Set a country to connect."), tx);
                 } else {
                     self.tell(
@@ -772,7 +784,18 @@ impl State {
                 tx.focus("confirm-no", tx.by_keys());
             }
             Action::ChooseCountry => self.open(Page::Countries, tx),
-            Action::AddProxies => self.open(Page::Proxies, tx),
+            Action::AddProxies => {
+                // Proxies without a country may still be able to ask for one.
+                let can_ask = self
+                    .inventory()
+                    .is_some_and(|known| known.countries.iter().any(|entry| entry.on_request));
+                let page = if can_ask {
+                    Page::Countries
+                } else {
+                    Page::Proxies
+                };
+                self.open(page, tx);
+            }
             Action::RaiseCap => self.open(Page::Data, tx),
             Action::FindService => {
                 self.daemon = Daemon::Starting;
@@ -946,6 +969,51 @@ impl State {
             }
             Err(message) => self.account_error = Some(message),
         }
+    }
+
+    /// The provider whose gateway a single proxy goes to, into the presets of the account form.
+    /// `None` when Ekorre asks for the country itself, because an account would do no better.
+    pub fn provider_of(&self, source: &SourceView) -> Option<usize> {
+        let host = source.host().filter(|_| !source.asks_for_country())?;
+        self.account
+            .presets
+            .iter()
+            .position(|preset| preset.has_host(host))
+    }
+
+    /// Opens the account form with the login of the pasted lines whose country nobody chose.
+    pub fn account_from_paste(&mut self, tx: &mut Tx) {
+        let Some((preset, proxy)) = self.import.random_country(&self.account.presets) else {
+            return;
+        };
+        let (username, password) = proxy
+            .credentials
+            .as_ref()
+            .map_or(("", ""), |login| (&login.username, login.password.expose()));
+        self.account.start_from(
+            preset,
+            proxy.scheme,
+            username,
+            password,
+            self.import.country,
+        );
+        self.account_error = None;
+        self.open(Page::Account, tx);
+    }
+
+    /// The same for a saved proxy. The user has to type the password again.
+    pub fn account_from_source(&mut self, id: SourceId, country: CountryCode, tx: &mut Tx) {
+        let Some(source) = self.source(id).cloned() else {
+            return;
+        };
+        let Some(preset) = self.provider_of(&source) else {
+            return;
+        };
+        let username = source.username.as_deref().unwrap_or_default();
+        self.account
+            .start_from(preset, source.scheme, username, "", Some(country));
+        self.account_error = None;
+        self.open(Page::Account, tx);
     }
 
     pub fn probe(&mut self, source: SourceId, country: Option<CountryCode>) {

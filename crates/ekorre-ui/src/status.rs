@@ -2,8 +2,8 @@
 //! protection.
 
 use ekorre_core::{
-    Check, CountryCode, CountryVerdict, ExitObservation, ProbeReport, UnixMillis, UpstreamFailure,
-    Usage, format_bytes, sentence,
+    Check, CountryVerdict, ExitObservation, ProbeReport, UnixMillis, UpstreamFailure, Usage,
+    format_bytes, sentence,
 };
 
 pub fn ago(then: UnixMillis, now: UnixMillis) -> String {
@@ -66,12 +66,6 @@ pub fn exit_country(exit: &ExitObservation) -> String {
         (_, Some(country)) => format!("probably {}", country.name()),
         (_, None) => "country unknown".to_owned(),
     }
-}
-
-/// Another country than the one the user chose, as far as the exit check can tell.
-pub fn disputed_country(exit: &ExitObservation) -> Option<CountryCode> {
-    exit.country
-        .filter(|_| exit.verdict == CountryVerdict::Disputed)
 }
 
 /// From this part of the data cap on, the window warns.
@@ -268,20 +262,6 @@ mod tests {
         assert!(warning(999, Some(1000)).unwrap().contains("99%"));
         assert_eq!(warning(1000, Some(1000)), None);
         assert_eq!(warning(1000, None), None);
-    }
-
-    #[test]
-    fn only_a_disputed_exit_names_another_country() {
-        let exit = |verdict| ExitObservation {
-            ip: "198.51.100.24".parse().unwrap(),
-            country: Some("BE".parse().unwrap()),
-            verdict,
-            observed_at: NOW,
-        };
-        let seen = |verdict| disputed_country(&exit(verdict)).map(|country| country.name());
-        assert_eq!(seen(CountryVerdict::Disputed), Some("Belgium"));
-        assert_eq!(seen(CountryVerdict::Match), None);
-        assert_eq!(seen(CountryVerdict::Unknown), None);
     }
 
     #[test]

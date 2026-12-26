@@ -69,6 +69,7 @@ fn group(sources: &[(ProxySource, Option<ProbeReport>)]) -> Vec<(Option<&'static
                  country,
                  sources,
                  disputed,
+                 ..
              }| { (country.map(CountryCode::name), sources, disputed) },
         )
         .collect()
@@ -233,4 +234,50 @@ fn a_message_becomes_a_sentence() {
     ] {
         assert_eq!(sentence(message), expected);
     }
+}
+
+/// A line of a provider that takes the country in its login.
+fn asking_line(set_by_user: Option<&str>) -> ProxySource {
+    ProxySource::Static(StaticProxy {
+        id: SourceId::random(),
+        scheme: Scheme::Http,
+        host: "gate.decodo.com".into(),
+        port: 10001,
+        username: Some("alice".into()),
+        country: set_by_user.map(country),
+    })
+}
+
+#[test]
+fn a_line_that_asks_for_a_country_serves_all_of_them() {
+    let sources = [asking_line(Some("IL")), static_proxy(Some("SE"))];
+    let entries = group_by_country(&sources, |_| None);
+    assert_eq!(entries.len(), CountryCode::all().len());
+    let entry = |code| {
+        let mut entries = entries.iter();
+        entries.find(|e| e.country == Some(country(code))).unwrap()
+    };
+    let facts = |code| (entry(code).sources, entry(code).on_request);
+    assert_eq!(facts("IL"), (1, false));
+    assert_eq!(facts("SE"), (2, false));
+    assert_eq!(facts("DE"), (1, true));
+    let names: Vec<_> = entries.iter().map(|e| e.country.unwrap().name()).collect();
+    assert!(names.is_sorted());
+
+    let view = sources[0].view(None);
+    assert!(view.asks_for_country());
+    assert_eq!(view.countries, [country("IL")]);
+    assert!(!sources[1].view(None).asks_for_country());
+}
+
+/// Before Ekorre asked for a country, a check of such a line saw whatever the provider picked.
+#[test]
+fn an_old_check_says_nothing_about_a_line_that_asks_for_a_country() {
+    let line = asking_line(Some("IL"));
+    let old = probe(&line, None, Some("IN"));
+    assert!(!line.is_disputed(country("IL"), Some(&old)));
+    let new = probe(&line, Some("IL"), Some("IN"));
+    assert!(line.is_disputed(country("IL"), Some(&new)));
+    assert!(!line.is_disputed(country("DE"), Some(&new)));
+    assert_eq!(asking_line(None).countries(Some(&old)), []);
 }

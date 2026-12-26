@@ -3,7 +3,9 @@
  * `fixtures/template-cases.json` holds both to one behaviour.
  */
 
+import lineFormats from "../../../crates/ekorre-core/data/provider-lines.json" with { type: "json" };
 import presets from "../../../crates/ekorre-core/data/provider-presets.json" with { type: "json" };
+import { isCountryCode } from "./countries.ts";
 import type { CountryCode } from "./countries.ts";
 import { readEndpoint } from "./import.ts";
 import { SCHEMES, credentialsUnlessEmpty } from "./value.ts";
@@ -31,6 +33,24 @@ export interface ProviderTemplate {
   /** Ports the provider documents as open by default. Empty means unknown. */
   readonly documented_ports: ReadonlyArray<number>;
   readonly docs_url: string | null;
+}
+
+/**
+ * Which pasted lines of a preset can ask for a country. Every part has the form `-key-value`. A preset
+ * has one only where the provider documents that this works.
+ */
+interface LineFormat {
+  /** The ID of the preset. */
+  readonly preset: string;
+  /** The first and last port of each range where the gateway reads the country in a login. */
+  readonly ports: ReadonlyArray<ReadonlyArray<number>>;
+  /**
+   * The key that keeps one address. The provider keeps it also when the country changes, so each
+   * country gets a session of its own.
+   */
+  readonly session: string;
+  /** Keys that a country leaves alone. */
+  readonly others: ReadonlyArray<string>;
 }
 
 export type SessionMode = "sticky" | "rotating";
@@ -166,6 +186,87 @@ export function resolveAccount(
     ...expandEndpoint(endpointFor(form, scheme), values),
     credentials: credentialsUnlessEmpty(expand(form.username, values), expand(form.password, values)),
   };
+}
+
+/** A pasted login that Ekorre understands in full. */
+export interface ProviderLine {
+  /** The country that the login names now. */
+  readonly country: CountryCode | null;
+  /** The same proxy with a login that asks for `country`. */
+  ask(country: CountryCode): UpstreamProxy;
+}
+
+/**
+ * `null` for every login with a part that the preset does not list, such as a city. A country beside
+ * it could contradict it. Follows `ProviderLine` in Rust, and `fixtures/line-cases.json` holds both
+ * to one behaviour.
+ */
+export function readProviderLine(proxy: UpstreamProxy): ProviderLine | null {
+  const { scheme, host, port, credentials } = proxy;
+  if (!credentials) {
+    return null;
+  }
+  for (const format of lineFormats) {
+    const template = PROVIDER_PRESETS.find(({ id }) => id === format.preset);
+    const isOpen = format.ports.some(([first = 0, last = 0]) => first <= port && port <= last);
+    if (template && isOpen && template.schemes.includes(scheme) && hasHost(template, host)) {
+      const { rotating } = template;
+      const parts = readUsername(credentials.username, rotating.username, format);
+      return (
+        parts && {
+          country: parts.country,
+          ask(country) {
+            const values = placeholders({ username: parts.name, password: "", country, session: "", port: null });
+            const others = parts.others.map(([key, value]) =>
+              key === format.session ? `-${key}-${value}${country.toLowerCase()}` : `-${key}-${value}`,
+            );
+            const username = expand(rotating.username, values) + others.join("");
+            return { ...proxy, credentials: { ...credentials, username } };
+          },
+        }
+      );
+    }
+  }
+  return null;
+}
+
+function hasHost({ rotating, sticky }: ProviderTemplate, host: string): boolean {
+  const endpoints = [rotating, sticky].flatMap((form) => (form ? endpointsOf(form) : []));
+  return endpoints.some((endpoint) => endpoint.split(":")[0] === host.toLowerCase());
+}
+
+interface UsernameParts {
+  readonly name: string;
+  readonly country: CountryCode | null;
+  readonly others: ReadonlyArray<readonly [key: string, value: string]>;
+}
+
+function readUsername(username: string, template: string, format: LineFormat): UsernameParts | null {
+  // As in "user-{username}-country-{country}": the prefix, the name, and the key of the country.
+  const [prefix, , countryKey] = segments(template).map((part) => (typeof part === "string" ? part : ""));
+  if (prefix === undefined || countryKey === undefined) {
+    return null;
+  }
+  const hasPrefix = username.startsWith(prefix);
+  const [name = "", ...rest] = (hasPrefix ? username.slice(prefix.length) : username).split("-");
+  // Without the prefix the provider reads the whole username as a name.
+  if (name === "" || rest.length % 2 !== 0 || (!hasPrefix && rest.length > 0)) {
+    return null;
+  }
+  let country: CountryCode | null = null;
+  const others = new Map<string, string>();
+  for (let index = 0; index < rest.length; index += 2) {
+    const [key = "", value = ""] = rest.slice(index, index + 2);
+    const code = value.toUpperCase();
+    if (`-${key}-` === countryKey && country === null && isCountryCode(code)) {
+      country = code;
+    } else if ([format.session, ...format.others].includes(key) && value !== "" && !others.has(key)) {
+      others.set(key, value);
+    } else {
+      return null;
+    }
+  }
+  return { name, country, others: [...others] };
 }
 
 type Placeholder = "username" | "password" | "country" | "country_upper" | "session" | "port";

@@ -9,6 +9,7 @@ use crate::{
     country::CountryCode,
     import::format_endpoint,
     observe::{CountryVerdict, ProbeReport},
+    template::ProviderLine,
     value::{Scheme, SourceId},
 };
 
@@ -18,6 +19,10 @@ pub struct CountryEntry {
     pub country: Option<CountryCode>,
     pub sources: u32,
     pub disputed: bool,
+    /// No proxy is set to this country, but Ekorre can ask a provider for it. The JSON leaves out
+    /// `false`.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub on_request: bool,
 }
 
 /// What clients may see of a source. Never a password.
@@ -40,11 +45,34 @@ pub struct SourceView {
     pub country_override: Option<CountryCode>,
 }
 
+impl SourceView {
+    /// The host of a single proxy. `None` for an account, whose label is a name.
+    pub fn host(&self) -> Option<&str> {
+        Some(self.endpoint()?.0)
+    }
+
+    fn endpoint(&self) -> Option<(&str, u16)> {
+        let (host, port) = self.label.rsplit_once(':').filter(|_| !self.is_account)?;
+        Some((host, port.parse().ok()?))
+    }
+
+    /// Whether this is a single proxy that Ekorre can ask for any country.
+    pub fn asks_for_country(&self) -> bool {
+        self.endpoint().is_some_and(|(host, port)| {
+            ProviderLine::read(self.scheme, host, port, self.username.as_deref()).is_some()
+        })
+    }
+}
+
 impl ProxySource {
-    /// The countries this source can serve. For a static proxy that is the one the user set, or
-    /// else the one its last probe observed.
+    /// The countries that this source is listed under. For a static proxy that is the one the user
+    /// set, or else the one its last probe observed.
     pub fn countries(&self, last_probe: Option<&ProbeReport>) -> Vec<CountryCode> {
         match self {
+            // Without a country its provider picks one each time, so what a probe saw means nothing.
+            Self::Static(proxy) if proxy.asks_for_country() => {
+                proxy.own_country().into_iter().collect()
+            }
             Self::Static(proxy) => proxy
                 .country
                 .or(observed_country(last_probe))
@@ -89,13 +117,22 @@ impl ProxySource {
         }
     }
 
-    /// Whether the last probe saw another country than the one this source is listed under. The
-    /// verdict in the report can be out of date, because the user may have set a country since.
-    fn is_disputed(&self, listed: CountryCode, last_probe: Option<&ProbeReport>) -> bool {
-        let is_about_listed = match self {
-            Self::Static(_) => true,
-            Self::Account(_) => last_probe.and_then(|report| report.country) == Some(listed),
-        };
+    /// Whether Ekorre can reach `country` through this source.
+    pub fn serves(&self, country: CountryCode, last_probe: Option<&ProbeReport>) -> bool {
+        self.is_any_country() || self.countries(last_probe).contains(&country)
+    }
+
+    fn is_any_country(&self) -> bool {
+        matches!(self, Self::Static(proxy) if proxy.asks_for_country())
+    }
+
+    /// Whether the last probe saw another country than `listed`. The verdict in the report can be out
+    /// of date, because the user may have set a country since.
+    pub fn is_disputed(&self, listed: CountryCode, last_probe: Option<&ProbeReport>) -> bool {
+        let is_fixed = matches!(self, Self::Static(proxy) if !proxy.asks_for_country());
+        // Where Ekorre asks for a country, a probe says nothing about the others.
+        let is_about_listed =
+            is_fixed || last_probe.and_then(|report| report.country) == Some(listed);
         is_about_listed
             && CountryVerdict::new(Some(listed), observed_country(last_probe))
                 == CountryVerdict::Disputed
@@ -106,7 +143,8 @@ fn observed_country(report: Option<&ProbeReport>) -> Option<CountryCode> {
     report?.exit.as_ref()?.country
 }
 
-/// Groups the sources by country, sorted by English name, with the unknown group last.
+/// Groups the sources by country, sorted by English name, with the unknown group last. A source that
+/// can ask for any country counts in every one.
 pub fn group_by_country<'a>(
     sources: &[ProxySource],
     last_probe: impl Fn(SourceId) -> Option<&'a ProbeReport>,
@@ -121,10 +159,13 @@ pub fn group_by_country<'a>(
                 country,
                 sources: 1,
                 disputed,
+                on_request: false,
             });
         }
     };
-    for source in sources {
+    let (flexible, fixed): (Vec<&ProxySource>, Vec<_>) =
+        sources.iter().partition(|source| source.is_any_country());
+    for source in fixed {
         let probe = last_probe(source.id());
         let countries = source.countries(probe);
         if countries.is_empty() {
@@ -132,6 +173,31 @@ pub fn group_by_country<'a>(
         }
         for country in countries {
             add(Some(country), source.is_disputed(country, probe));
+        }
+    }
+    if !flexible.is_empty() {
+        let own: Vec<CountryCode> = flexible
+            .iter()
+            .flat_map(|source| source.countries(None))
+            .collect();
+        for &country in CountryCode::all() {
+            let disputed = flexible
+                .iter()
+                .any(|source| source.is_disputed(country, last_probe(source.id())));
+            let found = entries
+                .iter()
+                .position(|entry| entry.country == Some(country));
+            let place = found.unwrap_or_else(|| {
+                entries.push(CountryEntry {
+                    country: Some(country),
+                    sources: 0,
+                    disputed: false,
+                    on_request: !own.contains(&country),
+                });
+                entries.len() - 1
+            });
+            entries[place].sources += u32::try_from(flexible.len()).unwrap_or(u32::MAX);
+            entries[place].disputed |= disputed;
         }
     }
     entries.sort_by_key(|entry| {

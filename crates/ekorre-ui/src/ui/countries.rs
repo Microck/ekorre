@@ -41,9 +41,10 @@ impl Health {
             [only] => Some(*only),
             _ => report.country,
         });
-        // A check of an account is about one of its countries and says nothing about the others. A
-        // single proxy has one exit, whatever its country was at the time of the check.
-        if source.is_account && report.country.is_some_and(|about| listed != Some(about)) {
+        // Where Ekorre asks for a country, a check is about that one and says nothing about the
+        // others. Any other proxy has one exit, whatever its country was at the time of the check.
+        let asks = source.is_account || source.asks_for_country();
+        if asks && report.country != listed {
             return Self::Unchecked;
         }
         if probe_failure(report).is_some() {
@@ -155,6 +156,12 @@ pub fn list(s: &State) -> El {
             )]);
     }
 
+    // Reading a login for every country again would be slow with a long list.
+    let asking: Vec<bool> = inventory
+        .sources
+        .iter()
+        .map(SourceView::asks_for_country)
+        .collect();
     let wanted = s.search.text.trim();
     let entry = |country: CountryCode| {
         let mut entries = inventory.countries.iter();
@@ -167,9 +174,9 @@ pub fn list(s: &State) -> El {
         };
         group(
             key,
-            entries
-                .into_iter()
-                .flat_map(|(entry, country)| country_rows(s, inventory, list, entry, country)),
+            entries.into_iter().flat_map(|(entry, country)| {
+                country_rows(s, inventory, &asking, list, entry, country)
+            }),
         )
     };
 
@@ -233,25 +240,31 @@ pub fn offline() -> El {
 fn country_rows(
     s: &State,
     inventory: &Inventory,
+    asking: &[bool],
     list: CountryList,
     entry: &CountryEntry,
     country: CountryCode,
 ) -> Vec<El> {
     let t = theme();
     let name = country.name();
-    let is_connected = s.online().is_some_and(|online| {
-        matches!(online.status.state, TunnelState::Connected { country: on, .. } if on == country)
-    });
+    // The row stays the one that the user picked, also when websites see another country.
+    let state = s.online().map(|online| &online.status.state).filter(
+        |state| matches!(state, TunnelState::Connected { country: on, .. } if *on == country),
+    );
+    let is_connected = state.is_some();
+    let seen = state.and_then(TunnelState::disputed_country);
     let sources: Vec<&SourceView> = inventory
         .sources
         .iter()
-        .filter(|source| source.countries.contains(&country))
+        .zip(asking)
+        .filter(|(source, asks)| **asks || source.countries.contains(&country))
+        .map(|(source, _)| source)
         .collect();
     let checked = Health::of_country(&sources, country);
-    let health = if is_connected {
-        Health::Connected
-    } else {
-        checked
+    let health = match seen {
+        Some(seen) => Health::Disputed(seen),
+        None if is_connected => Health::Connected,
+        None => checked,
     };
     let is_open = s.opened.contains(&(list, country));
     // A country can be in both lists, and every key and name must be unique.
@@ -261,10 +274,10 @@ fn country_rows(
     };
 
     let connect = pressable(format!("{prefix}-{country}"), "button")
-        .label(if is_connected {
-            format!("Connected to {name}")
-        } else {
-            format!("Connect to {name}")
+        .label(match seen {
+            Some(seen) => format!("{name}, connected, but websites see {}", seen.name()),
+            None if is_connected => format!("Connected to {name}"),
+            None => format!("Connect to {name}"),
         })
         .description(format!(
             "{}, {}",
@@ -286,7 +299,11 @@ fn country_rows(
             paragraph(
                 name,
                 t.strong,
-                if is_connected { t.success_text } else { t.text },
+                if health == Health::Connected {
+                    t.success_text
+                } else {
+                    t.text
+                },
             )
             .shrink()
             .a11y_hidden(),
@@ -388,11 +405,22 @@ pub fn picker(s: &State, pick: Pick) -> El {
     let t = theme();
     // What "no country" means depends on what the choice is for.
     let (none, about) = match pick {
+        Pick::Proxy(id) if s.source(id).is_some_and(SourceView::asks_for_country) => (
+            Some("Not set"),
+            "Ekorre asks the provider for the country you connect to. This one is offered first.",
+        ),
         Pick::Proxy(_) => (
             Some("Auto-detect from exit IP"),
             "Overrides the detected country.",
         ),
-        Pick::Paste => (Some("Not set"), "Applied to every proxy in this list."),
+        Pick::Paste if s.import.asks_for_country() => (
+            Some("Not set"),
+            "Ekorre asks the provider for this country. You can switch to any other later.",
+        ),
+        Pick::Paste => (
+            Some("Not set"),
+            "Where every proxy in this list is. It does not ask your provider for this country.",
+        ),
         Pick::Account => (None, "Select the countries included in your plan."),
         Pick::AutoConnect => (None, "Countries with at least one proxy."),
     };
