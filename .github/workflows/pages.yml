@@ -41,6 +41,17 @@ jobs:
       - run: pnpm types:check
       - run: pnpm lint
       - run: pnpm check:contrast
+      - name: Load the latest release measurements when available
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release=$(gh release view --json tagName,assets)
+          if jq -e 'any(.assets[]; .name == "network-results.json")' <<<"$release"; then
+            tag=$(jq -r .tagName <<<"$release")
+            gh release download "$tag" --pattern network-results.json
+            jq -e --arg tag "$tag" '("v" + .version) == $tag and .privacy_passed == true' network-results.json
+            echo "EKORRE_NETWORK_REPORT=$PWD/network-results.json" >> "$GITHUB_ENV"
+          fi
       - run: pnpm build
         env:
           NEXT_PUBLIC_SITE_URL: https://ekorre.micr.dev
