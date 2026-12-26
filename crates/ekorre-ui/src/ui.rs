@@ -78,6 +78,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(header)
         .child(notice_slot(notice))
         .child(travelling(s, content));
+    if s.ip_menu
+        && let Some(sheet) = home::ip_menu(s)
+    {
+        return root
+            .child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .fill(Color::BLACK.alpha(0.45))
+                    .a11y_hidden(),
+            )
+            .child(sheet);
+    }
     if s.page().is_some() {
         root.on_escape(|s: &mut State, tx| s.back(tx))
     } else {
@@ -189,24 +202,39 @@ fn window_buttons(s: &State) -> Option<El> {
 
 fn header(s: &State, title: &str, controls: f32) -> El {
     let t = theme();
-    bar(s, t.space.s2, controls)
-        .gap(t.space.s1)
-        .child(
-            icon_button("back", "Back", &CHEVRON_LEFT)
-                .on_press(|s: &mut State, tx: &mut Tx| s.back(tx)),
-        )
-        .child(
-            text(title.to_owned())
-                .key("title")
-                .role("heading")
-                .level(1)
-                .font(t.heading)
-                .color(t.text)
-                .truncate()
-                .grow(1.0)
-                .help_when_truncated(title.to_owned()),
-        )
-        .children(window_buttons(s))
+    let session = matches!(s.page(), Some(Page::Session(..)));
+    let mut bar = bar(s, t.space.s2, controls);
+    let mut heading = text(title.to_owned())
+        .key("title")
+        .role("heading")
+        .level(1)
+        .font(t.heading)
+        .color(t.text)
+        .truncate()
+        .grow(1.0)
+        .help_when_truncated(title.to_owned());
+    if session {
+        let left = controls.max(t.space.s2) + t.size.control;
+        let right = t.space.s2
+            + if s.draws_window_buttons {
+                2. * t.size.control
+            } else {
+                0.
+            };
+        heading = heading
+            .align(rune::Align::Center)
+            .pl((right - left).max(0.))
+            .pr((left - right).max(0.));
+        bar = bar.gap(0.);
+    } else {
+        bar = bar.gap(t.space.s1);
+    }
+    bar.child(
+        icon_button("back", "Back", &CHEVRON_LEFT)
+            .on_press(|s: &mut State, tx: &mut Tx| s.back(tx)),
+    )
+    .child(heading)
+    .children(window_buttons(s))
 }
 
 /// A button in the header.
@@ -707,7 +735,14 @@ fn segments(
                 })
                 // The fill of the chosen one is less than 3:1 against the others, so a mark tells
                 // it apart as well.
-                .children(is_chosen.then(|| icon(&CHECK, 14.0).color(t.accent_text).a11y_hidden()))
+                .children(is_chosen.then(|| {
+                    el().absolute_frac(0.5, 1.0)
+                        .offset(-6., -5.)
+                        .size(12., 2.)
+                        .radius(1.)
+                        .fill(t.accent_text)
+                        .a11y_hidden()
+                }))
                 .child(
                     text(option.to_owned())
                         .font(t.label)

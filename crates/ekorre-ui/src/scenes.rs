@@ -155,6 +155,21 @@ pub const SCENES: &[Scene] = &[
             usage.month.down = 3_800_000_000;
         }
     }),
+    ("ip-options", |s| {
+        scene(s, "connected-sticky");
+        s.ip_menu = true;
+    }),
+    ("ip-mode", |s| {
+        scene(s, "connected-sticky");
+        if let TunnelState::Connected {
+            source, country, ..
+        } = snapshot(s).status.state
+        {
+            s.pages.push(Page::Session(source, country));
+            s.sticky = true;
+            s.session_minutes = TextEdit::new("30".to_owned());
+        }
+    }),
     ("connected-sticky", |s| {
         online(s, connected(s.now, Mode::Tunnel));
         snapshot(s).status.session = Some(ekorre_core::IpSession {

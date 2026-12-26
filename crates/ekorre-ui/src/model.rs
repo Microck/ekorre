@@ -198,6 +198,7 @@ pub struct State {
     pub busy: Vec<Task>,
     /// Whether the panel of the main view shows the details of the connection.
     pub details_open: bool,
+    pub ip_menu: bool,
     /// The countries whose proxies are on screen.
     pub opened: BTreeSet<(CountryList, CountryCode)>,
     pub chosen: Option<CountryCode>,
@@ -256,6 +257,7 @@ impl State {
             confirm: None,
             busy: Vec::new(),
             details_open: false,
+            ip_menu: false,
             opened: BTreeSet::new(),
             chosen: None,
             recent,
@@ -418,6 +420,7 @@ impl State {
             Update::Online(snapshot) => {
                 self.stop_waiting();
                 self.details_open = false;
+                self.ip_menu = false;
                 self.daemon = Daemon::Online(snapshot);
                 self.load_settings(None);
                 self.note_country();
@@ -425,6 +428,7 @@ impl State {
             Update::Offline(problem) => {
                 self.stop_waiting();
                 self.details_open = false;
+                self.ip_menu = false;
                 self.confirm = None;
                 // Good news from before is out of date. An error still counts, and so does what a
                 // removal said after the service had gone.
@@ -490,6 +494,7 @@ impl State {
                 }
                 if !is_same_connection(&snapshot.status.state, &status.state) {
                     self.details_open = false;
+                    self.ip_menu = false;
                 }
                 snapshot.status = status;
                 // The question belongs to the block that was on screen.
@@ -785,6 +790,7 @@ impl State {
         if self.is_waiting() || status.session.is_none() {
             return;
         }
+        self.ip_menu = false;
         self.leave_for(vec![]);
         self.tell_daemon(Task::Connect, move |client| {
             client.change_session(source, country, mode, minutes)
@@ -875,6 +881,7 @@ impl State {
             Page::Countries => self.opened.clear(),
             _ => {}
         }
+        self.ip_menu = false;
         self.pages.push(page);
         tx.focus("back", tx.by_keys());
     }
@@ -887,7 +894,7 @@ impl State {
         self.confirm = None;
         self.search.clear();
         let trigger = match self.pages.pop() {
-            Some(Page::Session(..)) => "open-session".to_owned(),
+            Some(Page::Session(..)) => "ip-options".to_owned(),
             Some(Page::Countries) => "open-countries".to_owned(),
             Some(Page::Proxies) => "open-proxies".to_owned(),
             Some(Page::Settings) => "open-settings".to_owned(),

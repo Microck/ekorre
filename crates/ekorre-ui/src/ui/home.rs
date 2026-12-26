@@ -320,9 +320,6 @@ fn panel(s: &State, banner: &Banner) -> El {
     }
     let connected = s.online().zip(banner.connection.as_ref());
     if let Some((online, connection)) = connected {
-        if let Some(options) = online.status.session {
-            scroll = scroll.child(session_controls(s, options));
-        }
         let details = details(s, online, banner, connection);
         scroll = scroll.child(
             col()
@@ -700,14 +697,34 @@ fn buttons(s: &State, banner: &Banner) -> Vec<El> {
                         .color(if is_waiting { t.text_disabled } else { t.text })
                         .a11y_hidden(),
                 );
+            let options = s
+                .online()
+                .and_then(|online| online.status.session)
+                .map(|_| {
+                    let settings =
+                        button_frame("ip-options", "IP options", Kind::Secondary, !is_waiting)
+                            .w(44.0)
+                            .help("IP options")
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                s.ip_menu = true;
+                                tx.focus("open-session", tx.by_keys());
+                            })
+                            .child(
+                                icon(&GEAR, t.size.icon)
+                                    .color(if is_waiting { t.text_disabled } else { t.text })
+                                    .a11y_hidden(),
+                            );
+                    segment(settings, [0.0; 4], [1.0, 0.0, 1.0, 0.0])
+                });
             line("switch-row")
                 .gap(t.border)
-                .child(half(
+                .child(segment(
                     switch_country(),
                     [round, 0.0, 0.0, round],
                     [1.0, 0.0, 1.0, 1.0],
                 ))
-                .child(half(
+                .children(options)
+                .child(segment(
                     reconnect,
                     [0.0, round, round, 0.0],
                     [1.0, 1.0, 1.0, 0.0],
@@ -754,9 +771,9 @@ fn buttons(s: &State, banner: &Banner) -> Vec<El> {
     rows
 }
 
-/// One of two buttons that touch. `edges` is 1 for each side with an edge: top, right, bottom, left.
-/// Between the two, the gap takes its place. A focus ring outside one would lie on the other.
-fn half(button: El, corners: [f32; 4], edges: [f32; 4]) -> El {
+/// Adjacent controls share the gap as their border. Keep focus rings inside each segment.
+/// Border order is top, right, bottom, left.
+fn segment(button: El, corners: [f32; 4], edges: [f32; 4]) -> El {
     let t = theme();
     button
         .corners(corners)
@@ -766,21 +783,32 @@ fn half(button: El, corners: [f32; 4], edges: [f32; 4]) -> El {
 
 fn switch_country() -> El {
     let t = theme();
+    // Leave room for the label at 320 px with both actions beside it.
+    let arrow_room = 30.0;
     let action = Action::ChooseCountry;
     button_frame("open-countries", action.label(), Kind::Secondary, true)
         .grow(1.0)
         // As wide as the arrow on the other side, so the name is in the middle.
-        .pl(t.size.control)
+        .pl(arrow_room)
         .on_press(move |s: &mut State, tx: &mut Tx| s.act(action, tx))
         .child(button_text(action.label(), Kind::Secondary, true).grow(1.0))
         .child(
-            el().size(t.size.control, t.size.control)
+            el().size(arrow_room, t.size.control)
                 .center()
                 .child(arrow().color(t.text_secondary)),
         )
 }
 
-fn session_controls(s: &State, options: ekorre_core::IpSession) -> El {
+pub fn ip_menu(s: &State) -> Option<El> {
+    let t = theme();
+    let status = &s.online()?.status;
+    let options = status.session?;
+    let ekorre_core::TunnelState::Connected {
+        country, source, ..
+    } = status.state
+    else {
+        return None;
+    };
     use ekorre_core::SessionMode;
     let sticky = options.mode == SessionMode::Sticky;
     let label = match options.minutes {
@@ -789,30 +817,79 @@ fn session_controls(s: &State, options: ekorre_core::IpSession) -> El {
         None if sticky => "Sticky IP".to_owned(),
         None => "Rotate IP".to_owned(),
     };
-    row()
+    let dismiss = |s: &mut State, tx: &mut Tx| {
+        s.ip_menu = false;
+        tx.focus("ip-options", tx.by_keys());
+    };
+    let heading = row()
         .w_full()
-        .gap(theme().space.s2)
-        .mt(theme().space.s2)
+        .items_center()
+        .child(el().w(t.size.control))
         .child(
-            button("open-session", &label, Kind::Secondary, !s.is_waiting())
-                .grow(1.0)
+            text("IP options")
+                .font(t.heading)
+                .color(t.text)
+                .grow(1.)
+                .align(rune::Align::Center),
+        )
+        .child(icon_button("close-ip", "Close IP options", &crate::theme::CLOSE).on_press(dismiss));
+    Some(
+        col()
+            .key("ip-sheet")
+            .role("dialog")
+            .label("IP options")
+            .pin(Some(0.), None, Some(0.), Some(0.))
+            .fill(t.page)
+            .corners([t.radius.surface, t.radius.surface, 0., 0.])
+            .padding(t.space.s4)
+            .gap(t.space.s2)
+            .modal_tx(true, dismiss)
+            .transition(Transition::asymmetric(
+                Transition::offset(0., 12.).combined(Transition::opacity()),
+                Transition::none(),
+            ))
+            .transition_motion(t.motion.page, Anim::INSTANT)
+            .enter_in_instant()
+            .child(heading)
+            .child(
+                button_frame(
+                    "open-session",
+                    &format!("IP mode, {label}"),
+                    Kind::Secondary,
+                    true,
+                )
+                .w_full()
+                .px(t.space.s3)
+                .gap(t.space.s2)
+                .child(button_text("IP mode", Kind::Secondary, true))
+                .child(el().grow(1.))
+                .child(
+                    text(label)
+                        .font(t.label)
+                        .color(t.text_secondary)
+                        .a11y_hidden(),
+                )
+                .child(arrow())
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if let Some(ekorre_core::TunnelState::Connected {
-                        source, country, ..
-                    }) = s.online().map(|o| &o.status.state)
-                    {
-                        let page = Page::Session(*source, *country);
-                        s.sticky = sticky;
-                        s.session_minutes =
-                            rune::TextEdit::new(options.minutes.unwrap_or(10).to_string());
-                        s.open(page, tx);
-                    }
+                    s.sticky = sticky;
+                    s.session_minutes =
+                        rune::TextEdit::new(options.minutes.unwrap_or(10).to_string());
+                    s.open(Page::Session(source, country), tx);
                 }),
-        )
-        .child(
-            button("new-ip", "New IP", Kind::Secondary, !s.is_waiting())
-                .on_press(move |s: &mut State| s.change_session(options.mode, options.minutes)),
-        )
+            )
+            .child(
+                button_frame("new-ip", "New IP", Kind::Secondary, true)
+                    .w_full()
+                    .gap(t.space.s2)
+                    .child(icon(&REFRESH, 18.).color(t.text).a11y_hidden())
+                    .child(button_text("New IP", Kind::Secondary, true))
+                    .on_press(move |s: &mut State| s.change_session(options.mode, options.minutes)),
+            )
+            .child(hint(format!(
+                "Request another IP in {}. Your provider may return the same address.",
+                country.name()
+            ))),
+    )
 }
 
 pub fn session(s: &State, id: SourceId, country: CountryCode) -> El {
@@ -887,12 +964,14 @@ pub fn session(s: &State, id: SourceId, country: CountryCode) -> El {
     };
     with_footer(
         body(parts),
-        button(
-            "apply-session",
-            "Apply and reconnect",
-            Kind::Primary,
-            valid && !s.is_waiting(),
-        )
-        .on_press(move |s: &mut State| s.change_session(mode, minutes)),
+        col().child(
+            button(
+                "apply-session",
+                "Apply and reconnect",
+                Kind::Primary,
+                valid && !s.is_waiting(),
+            )
+            .on_press(move |s: &mut State| s.change_session(mode, minutes)),
+        ),
     )
 }

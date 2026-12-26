@@ -595,7 +595,13 @@ fn the_window_buttons_fit_in_the_smallest_header() {
 #[test]
 fn session_controls_follow_the_current_connection() {
     let mut window = open("connected-sticky", NARROW);
-    scroll_and_click(&mut window, "open-session");
+    assert!(window.find("new-ip").is_none());
+    window.click("ip-options");
+    assert!(window.find("new-ip").is_some());
+    key(&mut window, Key::Escape);
+    assert!(!window.state.ip_menu);
+    window.click("ip-options");
+    window.click("open-session");
     assert!(is_checked(&window, "duration-1"));
     window.click("duration-3");
     assert_eq!(window.state.session_minutes.text, "1440");
@@ -607,4 +613,19 @@ fn session_controls_follow_the_current_connection() {
     assert!(words(&window).contains("Enter 1 to 1440 minutes"));
     status(&mut window, idle(false));
     assert!(words(&window).contains("connection changed"));
+}
+
+#[test]
+fn ip_options_close_on_a_new_session_or_lost_connection() {
+    let mut window = open("connected-sticky", NORMAL);
+    window.click("ip-options");
+    window.click("new-ip");
+    assert!(window.state.is_busy(&Task::Connect));
+    assert!(window.find("ip-sheet").is_none());
+
+    let mut window = open("connected-sticky", NORMAL);
+    window.click("ip-options");
+    status(&mut window, idle(false));
+    assert!(!window.state.ip_menu);
+    assert!(window.find("ip-options").is_none());
 }
