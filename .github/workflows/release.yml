@@ -201,6 +201,24 @@ jobs:
             "-DICON=$((Resolve-Path assets\icons\app\ekorre.ico).Path)" `
             "-DOUTPUT=$PWD\dist\windows\$prefix-Setup.exe" `
             packaging\windows\installer.nsi
+      # The script that installs the service can work by hand and still fail inside the installer.
+      - name: Install, update and uninstall with the real Setup.exe
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path "dist\windows\*-Setup.exe").Path
+          $folder = "$env:ProgramFiles\Ekorre"
+          foreach ($run in 'install', 'update') {
+            $code = (Start-Process $setup '/S' -Wait -PassThru).ExitCode
+            if ($code -ne 0) { throw "$run ended with code $code" }
+            (Get-Service Ekorre).WaitForStatus('Running', '00:00:20')
+            & "$folder\ekorre.exe" status
+            if ($LASTEXITCODE -ne 0) { throw "the service does not answer after the $run" }
+          }
+          # With _?= the uninstaller runs in place, so that -Wait waits for it.
+          $code = (Start-Process "$folder\Uninstall.exe" "/S _?=$folder" -Wait -PassThru).ExitCode
+          if ($code -ne 0) { throw "uninstall ended with code $code" }
+          if (Get-Service Ekorre -ErrorAction SilentlyContinue) { throw 'the service is still there' }
+          if (Test-Path "$folder\ekorred.exe") { throw 'ekorred.exe is still there' }
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows-${{ matrix.arch }}

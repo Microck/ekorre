@@ -18,7 +18,8 @@ use crate::{
     model::{Page, Pick, State},
     status::{Outcome, capabilities},
     theme::{
-        ALERT, ButtonColors, CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, EXTERNAL, SEARCH, TRASH, theme,
+        ALERT, ButtonColors, CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, CLOSE, EXTERNAL, MINIMIZE, SEARCH,
+        TRASH, theme,
     },
 };
 
@@ -50,7 +51,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     match s.page() {
         None => home::view(s, root, controls),
         Some(page) => root
-            .child(header(&title(s, page), controls))
+            .child(header(s, &title(s, page), controls))
             .children(notice(s))
             .child(match page {
                 Page::Countries => countries::list(s),
@@ -93,7 +94,7 @@ fn title(s: &State, page: Page) -> String {
 
 /// The brown bar at the top of every page. It moves the window where there is no title bar, and its
 /// content starts to the right of the window's own buttons.
-fn bar(padding: f32, controls: f32) -> El {
+fn bar(s: &State, padding: f32, controls: f32) -> El {
     let t = theme();
     let bar = row()
         .key("header")
@@ -103,16 +104,33 @@ fn bar(padding: f32, controls: f32) -> El {
         .pl(padding.max(controls))
         .pr(t.space.s2)
         .items_center();
-    if controls > 0.0 {
+    if controls > 0.0 || s.draws_window_buttons {
         bar.window_drag()
     } else {
         bar
     }
 }
 
-fn header(title: &str, controls: f32) -> El {
+/// The buttons at the end of the header where the window has none of its own. Closing leaves the tray
+/// icon and the connection, as the button of a native title bar does.
+fn window_buttons(s: &State) -> Option<El> {
+    s.draws_window_buttons.then(|| {
+        row()
+            .key("window-buttons")
+            .child(
+                icon_button("minimize", "Minimize", &MINIMIZE)
+                    .on_press(|_: &mut State, tx: &mut Tx| tx.minimize()),
+            )
+            .child(
+                icon_button("close", "Close", &CLOSE)
+                    .on_press(|_: &mut State, tx: &mut Tx| tx.close_window()),
+            )
+    })
+}
+
+fn header(s: &State, title: &str, controls: f32) -> El {
     let t = theme();
-    bar(t.space.s2, controls)
+    bar(s, t.space.s2, controls)
         .gap(t.space.s1)
         .child(
             icon_button("back", "Back", &CHEVRON_LEFT)
@@ -129,6 +147,7 @@ fn header(title: &str, controls: f32) -> El {
                 .grow(1.0)
                 .help_when_truncated(title.to_owned()),
         )
+        .children(window_buttons(s))
 }
 
 /// A button in the header.

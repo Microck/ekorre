@@ -49,9 +49,13 @@ fn main() {
     }
 
     let app = App::new(spec()).keep_running();
-    // It puts the buttons of the window in the middle of the header.
-    #[cfg(target_os = "macos")]
-    let app = app.titlebar(rune::Titlebar::new(theme().size.header));
+    // The header is the title bar. macOS keeps its own buttons, in the middle of the header. The three
+    // of Windows are wider than the room beside the gear, so there the header draws two.
+    #[cfg(any(target_os = "macos", windows))]
+    let app = app.titlebar(rune::Titlebar::new(theme().size.header).controls(!cfg!(windows)));
+    // The number that `build.rs` gives the icon.
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
     let handle = app.handle();
     let waker = handle.clone();
     let app = app.init(move || {
@@ -64,6 +68,7 @@ fn main() {
         };
         let mut state = State::new(Service::detached(), &prefs, Arc::new(move || waker.wake()));
         state.maps.waits = rune::is_headless();
+        state.draws_window_buttons = cfg!(windows);
         // Scenes say themselves what they show, and nothing may ask for a password in a smoke test.
         if !is_smoke_test && !rune::is_headless() {
             state.setup = Setup::of_this_program();

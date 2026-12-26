@@ -56,6 +56,8 @@ Place `ekorred.exe`, the signed `wintun.dll`, and the GeoIP database in the same
 .\install-service.ps1 -Uninstall
 ```
 
+`installer.nsi` runs the same script and stops with a message if it fails. The release workflow installs, updates and uninstalls with the real `Setup.exe` before it uploads it.
+
 Newly authorized users take effect after restarting the service (on Linux and macOS, they take effect immediately).
 
 If `%ProgramData%\Ekorre` already exists, the installer takes ownership and locks its ACL to `SYSTEM` and `Administrators` in a single `Set-Acl` call. Existing config survives reinstalls while the allowed-user list resets to `-UserSid`. If a non-admin account created the folder, the installer wipes all files inside it; it also deletes any individual file not owned by `SYSTEM` or `Administrators`.

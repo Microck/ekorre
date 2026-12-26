@@ -184,6 +184,8 @@ impl Banner {
                 // The Linux packages leave the service off until someone turns it on.
                 if cfg!(target_os = "linux") {
                     "Turn it on, then try again: sudo systemctl enable --now ekorre-boot-block ekorred"
+                } else if cfg!(windows) {
+                    "Restart the computer. If this message comes back, install Ekorre again."
                 } else {
                     "Restart the computer, then try again."
                 }

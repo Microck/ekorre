@@ -55,7 +55,8 @@ Section "Ekorre"
   SetRegView 64
   nsExec::Exec 'taskkill /f /im ekorre-ui.exe'
   Pop $0
-  nsExec::Exec 'sc.exe stop Ekorre'
+  ; Unlike sc.exe, net.exe waits until the service has stopped and its files are free.
+  nsExec::Exec 'net.exe stop Ekorre'
   Pop $0
   Sleep 500
 
@@ -78,6 +79,11 @@ Section "Ekorre"
   ; Install and start the privileged background service, authorizing the installing user.
   nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install-service.ps1"'
   Pop $0
+  ; Without the service the window can do nothing, so this must not look like a success.
+  ${If} $0 != "0"
+    MessageBox MB_OK|MB_ICONSTOP "Ekorre could not install its background service. Click Show details to see why." /SD IDOK
+    Abort "The background service was not installed."
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"
@@ -88,6 +94,11 @@ Section "Uninstall"
   ; Always stop the service and clear WFP/Hyper-V/WinINET rules before deleting binaries.
   nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install-service.ps1" -Uninstall'
   Pop $0
+  ; ekorred.exe is the only thing that can lift a block it left behind, so it stays until that worked.
+  ${If} $0 != "0"
+    MessageBox MB_OK|MB_ICONSTOP "Ekorre could not remove its background service, so nothing was deleted. Click Show details to see why." /SD IDOK
+    Abort "The background service was not removed."
+  ${EndIf}
   Sleep 500
 
   Delete "$SMPROGRAMS\Ekorre.lnk"

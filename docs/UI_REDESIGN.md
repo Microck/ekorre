@@ -303,6 +303,8 @@ for quarter in 0..4 {
 | Left | Squirrel head 32, gap 8, wordmark | Back button, gap 4, title in `heading`, cut with "…" |
 | Right | Proxies, then Settings | Nothing |
 
+On macOS and Windows the header is also the title bar, and dragging it moves the window. macOS keeps its own three buttons on the left. On Windows, the header ends with **Minimize** and **Close**, because the native three need 138 of the 340 points.
+
 An icon button is 40 x 40 with a 20 icon in `text.primary`, radius 8, hover `bg.header-hover`. Each has an accessible name. Without the service, leave out Proxies.
 
 ### 5.2 Buttons

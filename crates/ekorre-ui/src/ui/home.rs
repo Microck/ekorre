@@ -8,7 +8,7 @@ use rune::{El, LiveRegion, ScrollSpec, SurfaceFit, TextCase, Tx, col, el, icon, 
 
 use super::{
     Kind, answers, arrow, asking, bar, button, button_frame, button_text, carries,
-    countries::unread, hint, icon_button, notice, paragraph, strip,
+    countries::unread, hint, icon_button, notice, paragraph, strip, window_buttons,
 };
 use crate::{
     banner::{Action, Banner, Connection, SIGN_IN_MINUTES, Second, SwitchRow, Tone},
@@ -45,7 +45,7 @@ fn header(s: &State, banner: &Banner, controls: f32) -> El {
     let link = |key, label, image, page: Page| {
         icon_button(key, label, image).on_press(move |s: &mut State, tx: &mut Tx| s.open(page, tx))
     };
-    bar(t.space.s3, controls)
+    bar(s, t.space.s3, controls)
         .gap(t.space.s2)
         .child(squirrel(s, banner, 32.0).key("logo"))
         .child(
@@ -67,6 +67,7 @@ fn header(s: &State, banner: &Banner, controls: f32) -> El {
                 // the service.
                 .child(link("open-settings", "Settings", &GEAR, Page::Settings)),
         )
+        .children(window_buttons(s))
 }
 
 /// The head of the squirrel. The panel says in words what the mask shows, so a screen reader can
