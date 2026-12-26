@@ -79,9 +79,9 @@ impl Health {
     fn words(self) -> String {
         match self {
             Self::Connected => "connected now".to_owned(),
-            Self::Observed => "a check saw traffic come out here".to_owned(),
+            Self::Observed => "exit check matched this country".to_owned(),
             Self::Unchecked => "not checked".to_owned(),
-            Self::Disputed(seen) => format!("a check saw {}", seen.name()),
+            Self::Disputed(seen) => format!("exit check saw {}", seen.name()),
             Self::Failed => "the last check failed".to_owned(),
         }
     }
@@ -407,7 +407,8 @@ pub fn picker(s: &State, pick: Pick) -> El {
     let (none, about) = match pick {
         Pick::Proxy(id) if s.source(id).is_some_and(SourceView::asks_for_country) => (
             Some("Not set"),
-            "Ekorre asks the provider for the country you connect to. This one is offered first.",
+            "Sets the default country for this proxy. Ekorre can request any country from this \
+             provider.",
         ),
         Pick::Proxy(_) => (
             Some("Auto-detect from exit IP"),
@@ -422,7 +423,7 @@ pub fn picker(s: &State, pick: Pick) -> El {
             "Where every proxy in this list is. It does not ask your provider for this country.",
         ),
         Pick::Account => (None, "Select the countries included in your plan."),
-        Pick::AutoConnect => (None, "Countries with at least one proxy."),
+        Pick::Scope | Pick::AutoConnect => (None, ""),
     };
     let is_chosen = |country: Option<CountryCode>| match (pick, country) {
         (Pick::Proxy(id), country) => s
@@ -431,6 +432,7 @@ pub fn picker(s: &State, pick: Pick) -> El {
         (Pick::Paste, country) => s.import.country == country,
         (Pick::Account, Some(country)) => s.account.countries.contains(&country),
         (Pick::Account, None) => false,
+        (Pick::Scope, country) => s.launch_country == country,
         (Pick::AutoConnect, country) => s
             .online()
             .and_then(|online| online.settings.as_ref())
@@ -441,7 +443,7 @@ pub fn picker(s: &State, pick: Pick) -> El {
             let mut entries = inventory.countries.iter();
             entries.any(|entry| entry.country == Some(country))
         };
-        pick != Pick::AutoConnect || s.inventory().is_some_and(has_proxy)
+        !matches!(pick, Pick::Scope | Pick::AutoConnect) || s.inventory().is_some_and(has_proxy)
     };
     let is_multiple = pick == Pick::Account;
     let role = if is_multiple { "checkbox" } else { "radio" };
@@ -468,11 +470,12 @@ pub fn picker(s: &State, pick: Pick) -> El {
 
     // The search hides most of the list, so the choices so far are above it.
     let chosen: Vec<&str> = s.account.countries.iter().map(|c| c.name()).collect();
-    let mut children = vec![if is_multiple && !chosen.is_empty() {
-        hint(format!("Chosen: {}", chosen.join(", ")))
-    } else {
-        hint(about)
-    }];
+    let mut children = Vec::new();
+    if is_multiple && !chosen.is_empty() {
+        children.push(hint(format!("Chosen: {}", chosen.join(", "))));
+    } else if !about.is_empty() {
+        children.push(hint(about));
+    }
     if let Some(none) = none
         && s.search.text.trim().is_empty()
     {

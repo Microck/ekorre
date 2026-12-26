@@ -156,7 +156,7 @@ pub struct ConfigExport {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
     #[error(
-        "the configuration has version {found}, and this Ekorre reads only version {CONFIG_VERSION}"
+        "configuration version {found} is not supported; this version of Ekorre reads version {CONFIG_VERSION}"
     )]
     Version { found: u32 },
     #[error("the configuration is not valid at {0}")]

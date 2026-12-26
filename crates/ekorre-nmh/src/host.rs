@@ -212,7 +212,7 @@ fn describe(error: ClientError) -> IpcError {
         ClientError::Unreachable(error) if error.kind() == ErrorKind::PermissionDenied => {
             ipc_error(
                 ErrorCode::Forbidden,
-                "This user may not use the Ekorre desktop app.",
+                "This account is not authorized to control the Ekorre desktop service.",
             )
         }
         ClientError::Unreachable(_) => ipc_error(

@@ -65,21 +65,21 @@ pub enum TemplateError {
     StrayBrace,
     #[error("the template needs {{country}} or {{country_upper}} in each of its forms")]
     NoCountry,
-    #[error("{{session}} belongs only in the sticky form")]
+    #[error("{{session}} belongs only in the sticky IP template")]
     SessionInRotating,
-    #[error("the sticky form needs {{session}} or an endpoint of its own")]
+    #[error("the sticky IP template needs {{session}} or its own endpoint")]
     NoSessionInSticky,
-    #[error("the template lists no scheme")]
+    #[error("the template lists no protocol")]
     NoScheme,
     #[error("the endpoint must have the form host:port")]
     BadEndpoint,
-    #[error("the template has an endpoint for {0}, which is not one of its schemes")]
+    #[error("the template has an endpoint for {0}, which is not one of its protocols")]
     SchemeEndpointNotOffered(Scheme),
-    #[error("the template does not list the chosen scheme")]
+    #[error("the template does not support the chosen protocol")]
     SchemeNotOffered,
     #[error("the template needs a port")]
     PortMissing,
-    #[error("the template has no sticky form")]
+    #[error("the template does not support sticky IP")]
     StickyUnsupported,
     #[error("choose at least one country")]
     NoCountries,

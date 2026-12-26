@@ -79,7 +79,7 @@ scripts/                   fetch-geoip.sh, test-netns.sh, test-e2e.sh
 | `crates/ekorred`, `packaging/` | core, net | parsing, proxy protocols |
 | `crates/ekorre-cli` | core | networking |
 | `crates/ekorre-nmh` | core | networking, passwords |
-| `crates/ekorre-ui` | core, Rune | networking, tokio |
+| `crates/ekorre-ui` | core, Rune, Tokio for the [isolated browser relay](routing-research.md) | upstream connections or provider authentication |
 | `extension/` | `fixtures/`, `provider-presets.json`, `provider-lines.json` | a second import grammar |
 
 A builder edits only the paths it owns. Phase 1 creates the root files with every dependency below, so later phases never edit the root `Cargo.toml`. `members = ["crates/*"]` fails for everyone if a crate folder exists without a `Cargo.toml`, so write the manifest before anything else in a new crate. Regenerate `Cargo.lock` on conflict. Do not merge it by hand. Cargo 1.100 warns about dependencies that a crate declares and does not use yet. Phase 1 declares them for every crate so that `Cargo.lock` is complete, and the warnings end as each crate lands. Before a crate is done, remove what it never used.
@@ -1393,7 +1393,7 @@ std::thread::spawn(move || for event in events { handle.update(move |s, _| s.app
 app.run();                                         // code after this line may not run
 ```
 
-- Rune has no tokio. One thread reads IPC events and calls `AppHandle::update`. Send requests from `rune::task::spawn`, never from `view`.
+- Rune has no Tokio runtime. Each isolated browser runs its loopback relay on its own worker, so quitting the desktop closes all browser listeners. One thread reads IPC events and calls `AppHandle::update`. Send requests from `rune::task::spawn`, never from `view`.
 - `App::run` ended the process on `quit()`, so put no cleanup after it. Create `Tray` on the main thread.
 - `TrayEvent::HostChanged(false)` means no panel shows the tray, as on GNOME without its extension. Keep the window reachable from the launcher and explain it in settings.
 - Rune's focused controls react to Space only. Handle Enter as well.

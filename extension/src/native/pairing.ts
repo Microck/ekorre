@@ -52,7 +52,8 @@ interface Session {
 }
 
 const RETRY_DELAYS = [2000, 5000, 15_000, 30_000, 60_000];
-const NOT_INSTALLED = "The desktop app is not installed, or this browser may not start it.";
+const NOT_INSTALLED =
+  "Cannot reach the Ekorre desktop app. Check that it is installed and that the native host is set up in Ekorre Settings.";
 const STOPPED = "The desktop app stopped.";
 
 export class Pairing {

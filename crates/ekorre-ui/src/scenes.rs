@@ -106,6 +106,57 @@ pub const SCENES: &[Scene] = &[
         scene(s, "unread");
         s.pages = vec![Page::Countries];
     }),
+    ("scope", |s| {
+        online(s, idle(false));
+        s.pages.push(Page::Scope);
+        s.window_browser = Some(crate::launch::Browser::Firefox);
+        s.launch_country = Some(country("SE"));
+    }),
+    ("scope-all", |s| {
+        scope_routes(s, 8);
+        s.browsers.push(crate::launch::Browser::Edge);
+        s.draws_window_buttons = true;
+    }),
+    ("scope-app", |s| {
+        scope_routes(s, 8);
+        s.can_pick_window = true;
+        s.pages.push(Page::OtherApp);
+    }),
+    ("scope-many-list", |s| {
+        scope_routes(s, 1000);
+        s.pages.push(Page::Routes);
+    }),
+    ("scope-error", |s| {
+        scene(s, "scope");
+        s.notice = Some(Notice {
+            text: "Firefox could not start. Check the installation and try again.".into(),
+            is_error: true,
+        });
+    }),
+    ("scope-routes", |s| {
+        scope_routes(s, 8);
+        s.pages.push(Page::Routes);
+    }),
+    ("scope-no-browser", |s| {
+        scene(s, "scope");
+        s.browsers.clear();
+        s.window_browser = None;
+    }),
+    ("home-routes", |s| {
+        scope_routes(s, 1);
+        s.pages.clear();
+    }),
+    ("scope-one", |s| scope_routes(s, 1)),
+    ("scope-worst", |s| scope_routes(s, 8)),
+    ("scope-many", |s| scope_routes(s, 1000)),
+    ("scope-empty", |s| {
+        scene(s, "scope");
+        snapshot(s).inventory = Ok(Inventory::default());
+    }),
+    ("scope-busy", |s| {
+        scene(s, "scope");
+        s.busy.push(Task::Launch);
+    }),
     ("disconnected", |s| online(s, idle(false))),
     // The provider's own list warns before there is a connection.
     ("disconnected-ports", |s| {
@@ -725,6 +776,8 @@ fn exit(now: UnixMillis, code: &str, verdict: CountryVerdict) -> ExitObservation
 
 /// A daemon with four proxies in this state.
 pub fn online(s: &mut State, state: TunnelState) {
+    use crate::launch::Browser;
+    s.browsers = vec![Browser::Firefox, Browser::Chrome, Browser::Chromium];
     let now = s.now;
     let report = |source, seen, verdict| ProbeReport {
         source,
@@ -829,4 +882,44 @@ pub fn online(s: &mut State, state: TunnelState) {
         refused_ports: vec![],
         other_vpn: None,
     }));
+}
+
+fn scope_routes(s: &mut State, count: usize) {
+    scene(s, "scope");
+    let long = country("GS");
+    if count > 1 {
+        s.launch_country = Some(long);
+        snapshot(s)
+            .inventory
+            .as_mut()
+            .unwrap()
+            .countries
+            .push(CountryEntry {
+                country: Some(long),
+                sources: 1,
+                disputed: false,
+                on_request: false,
+            });
+        s.executable = Some(
+            "/home/Jo/Downloads/northwind-remote-inventory-client-2026.3.1-x86_64.AppImage".into(),
+        );
+    }
+    let names = [
+        "Firefox",
+        "northwind-remote-inventory-client-2026.3.1-x86_64.AppImage",
+        "Q",
+        "Ångström & Co",
+        "東京",
+        "Google Chrome",
+        "Chromium",
+        "Microsoft Edge",
+    ];
+    for n in 0..count {
+        let place = [country("JP"), long, country("SE")][n % 3];
+        s.launches.push((
+            uuid::Uuid::from_u128(n as u128 + 1),
+            place,
+            names[n % names.len()].into(),
+        ));
+    }
 }

@@ -53,10 +53,14 @@ impl From<io::Error> for Failure {
 /// can also end because the service stopped, and a reply that makes no sense means a broken install.
 impl From<ClientError> for Failure {
     fn from(error: ClientError) -> Self {
-        const NOT_ALLOWED: &str = "this account is not authorized to control Ekorre. Run: sudo ekorred authorize \"$USER\"";
+        let not_allowed = if cfg!(windows) {
+            "this account is not authorized to control Ekorre. Run as administrator: ekorred authorize <SID>"
+        } else {
+            "this account is not authorized to control Ekorre. Run: sudo ekorred authorize \"$USER\""
+        };
         match error {
             ClientError::Unreachable(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                Self::Unreachable(NOT_ALLOWED.to_owned())
+                Self::Unreachable(not_allowed.to_owned())
             }
             ClientError::Unreachable(_) => Self::Unreachable(format!(
                 "the Ekorre service is not running. {}",
@@ -73,7 +77,7 @@ impl From<ClientError> for Failure {
                 fail("input exceeds the 1 MB service limit. Split it into smaller batches")
             }
             ClientError::Refused(error) => match error.code {
-                ErrorCode::Forbidden => Self::Unreachable(NOT_ALLOWED.to_owned()),
+                ErrorCode::Forbidden => Self::Unreachable(not_allowed.to_owned()),
                 ErrorCode::NoProxyForCountry => Self::Message(format!(
                     "{} See what you have with ekorre countries.",
                     error.message
@@ -585,7 +589,12 @@ fn read_text(path: &Path, prompt: &str) -> Result<String, Failure> {
     }
     let mut stdin = io::stdin().lock();
     if stdin.is_terminal() {
-        eprintln!("{prompt}. Press Enter and then Ctrl+D to finish:");
+        let end = if cfg!(windows) {
+            "Ctrl+Z and then Enter"
+        } else {
+            "Enter and then Ctrl+D"
+        };
+        eprintln!("{prompt}. Press {end} to finish:");
     }
     let mut text = String::new();
     stdin

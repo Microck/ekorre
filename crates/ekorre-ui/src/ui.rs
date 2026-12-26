@@ -7,6 +7,7 @@
 mod countries;
 mod home;
 mod proxies;
+mod scope;
 mod settings;
 mod squirrel;
 
@@ -69,6 +70,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 Page::Browser => settings::browser(s),
                 Page::Configuration => settings::configuration(s),
                 Page::Service => settings::service(s),
+                Page::Scope => scope::view(s),
+                Page::Routes => scope::routes(s),
+                Page::OtherApp => scope::other_app(s),
                 Page::About => settings::about(s),
             },
         ),
@@ -144,6 +148,9 @@ fn title(s: &State, page: Page) -> String {
         Page::Browser => "Browser extension",
         Page::Configuration => "Configuration file",
         Page::Service => "Background service",
+        Page::Scope => "Separate windows",
+        Page::Routes => "Open now",
+        Page::OtherApp => "Other app",
         Page::About => "About",
     }
     .to_owned()

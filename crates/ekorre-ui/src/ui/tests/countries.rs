@@ -42,8 +42,8 @@ fn each_country_says_what_the_checks_saw() {
     let tree = window.accessibility_json().to_string();
     for expected in [
         "1 proxy, not checked",
-        "1 proxy, a check saw Belgium",
-        "2 proxies, a check saw traffic come out here",
+        "1 proxy, exit check saw Belgium",
+        "2 proxies, exit check matched this country",
     ] {
         assert!(tree.contains(expected), "{expected} is not in:\n{tree}");
     }

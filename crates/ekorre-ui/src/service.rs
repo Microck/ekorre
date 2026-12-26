@@ -52,6 +52,8 @@ pub struct Inventory {
 /// What a request was for. The reply comes back with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Task {
+    PickWindow,
+    Launch,
     Connect,
     Disconnect,
     SignIn,
@@ -78,6 +80,7 @@ impl Task {
 
 #[derive(Debug)]
 pub enum Update {
+    LaunchFailed(String),
     Online(Box<Snapshot>),
     Offline(Problem),
     Event(Event),
@@ -87,6 +90,8 @@ pub enum Update {
 
 #[derive(Debug)]
 pub enum Reply {
+    PickedWindow(Option<PathBuf>),
+    Launched(uuid::Uuid, ekorre_core::CountryCode, String),
     /// It is done. What changed in the daemon arrives as events.
     Done,
     Imported(Vec<ImportRow>),
@@ -189,7 +194,7 @@ impl Service {
                 .and_then(Path::parent)
                 .map(|folder| folder.join(format!("ekorre-nmh{}", std::env::consts::EXE_SUFFIX)))
                 .filter(|program| program.is_file())
-                .ok_or("Its program (ekorre-nmh) is missing. Install Ekorre again.")?;
+                .ok_or("The native host binary (ekorre-nmh) is missing. Reinstall Ekorre.")?;
             let output = Command::new(program)
                 .arg(command.argument())
                 .output()
@@ -203,6 +208,53 @@ impl Service {
     pub fn set_up(&self, change: Change) {
         self.reply_with(Task::Setup(change), move |_| {
             setup::run(change).map(Reply::Setup)
+        });
+    }
+
+    pub fn pick_window(&self, owner: std::sync::Weak<()>) {
+        self.reply_with(Task::PickWindow, move |_| {
+            crate::window_picker::pick(owner)
+                .map(Reply::PickedWindow)
+                .map_err(|error| sentence(&error.to_string()))
+        });
+    }
+
+    pub fn launch(&self, country: ekorre_core::CountryCode, target: crate::launch::Target) {
+        let service = self.clone();
+        spawn("ekorre-launch", move || {
+            let start = || {
+                let client = service.client()?;
+                let lease = client.open_lease(country).map_err(explain)?;
+                let name = match &target {
+                    crate::launch::Target::Browser(kind) => kind.name().to_owned(),
+                    crate::launch::Target::App(path) => path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                };
+                match crate::launch::Launch::start(target, &lease) {
+                    Ok(process) => Ok((client, lease, process, name)),
+                    Err(error) => {
+                        let _ = client.close_lease(lease.id);
+                        Err(sentence(&error.to_string()))
+                    }
+                }
+            };
+            match start() {
+                Err(error) => (service.sink)(Update::Reply(Task::Launch, Err(error))),
+                Ok((client, lease, process, name)) => {
+                    let id = lease.id;
+                    (service.sink)(Update::Reply(
+                        Task::Launch,
+                        Ok(Reply::Launched(id, country, name)),
+                    ));
+                    if let Err(error) = process.wait(lease) {
+                        (service.sink)(Update::LaunchFailed(sentence(&error.to_string())));
+                    }
+                    let _ = client.close_lease(id);
+                }
+            }
         });
     }
 
@@ -824,7 +876,7 @@ mod tests {
         };
         assert_eq!(
             message,
-            "The configuration has version 7, and this Ekorre reads only version 1."
+            "Configuration version 7 is not supported; this version of Ekorre reads version 1."
         );
     }
 }

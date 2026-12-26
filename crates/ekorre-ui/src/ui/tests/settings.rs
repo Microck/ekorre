@@ -106,7 +106,7 @@ fn connecting_at_the_start_needs_a_proxy() {
 /// The text must not promise a block that the mode cannot give.
 #[test]
 fn connecting_at_the_start_promises_a_block_only_with_a_firewall() {
-    const BLOCKS: &str = "The internet is blocked until that connection is ready.";
+    const BLOCKS: &str = "Internet traffic is blocked until connected.";
     let mut window = open("settings-auto-connect", NORMAL);
     let is_promised = |window: &Window| words(window).contains(BLOCKS);
     assert_eq!(is_promised(&window), !cfg!(target_os = "macos"));

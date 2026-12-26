@@ -195,7 +195,7 @@ impl Installer {
                     }
                 }
                 Err(reason) => {
-                    writeln!(out, "{}: not supported, {reason}.", browser.name())?;
+                    writeln!(out, "{}: not supported ({reason}).", browser.name())?;
                     complete &= !named;
                 }
             }
@@ -459,7 +459,7 @@ mod tests {
         assert!(!done);
         assert_eq!(
             text,
-            "LibreWolf: not supported, on Linux it reads only a system folder. Use --system.\n"
+            "LibreWolf: not supported (on Linux it reads only a system folder. Use --system).\n"
         );
     }
 

@@ -135,7 +135,7 @@ fn authorize(options: &Options, user: &str) -> Result<(), Box<dyn Error>> {
         access.users.push(id);
         state_dir.save_access(&access)?;
     }
-    println!("{user} may control Ekorre.");
+    println!("Authorized {user} to control Ekorre.");
     Ok(())
 }
 
@@ -160,7 +160,7 @@ fn user_id(sid: &str) -> Result<UserId, Box<dyn Error>> {
     if is_sid {
         Ok(sid.to_owned())
     } else {
-        Err("give the SID of the user, which starts with S-1-".into())
+        Err("enter a Windows user SID starting with S-1-".into())
     }
 }
 
@@ -191,7 +191,7 @@ async fn reset_network(options: &Options) -> Result<(), Box<dyn Error>> {
         platform.apply_firewall(&FirewallPolicy::Open).await,
     );
     if failures.is_empty() {
-        println!("Ekorre's rules, routes and settings are gone.");
+        println!("Removed Ekorre's firewall rules, routes, and proxy settings.");
         Ok(())
     } else {
         Err(failures.join("; ").into())

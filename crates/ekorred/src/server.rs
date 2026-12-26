@@ -255,8 +255,8 @@ async fn turn_away(mut stream: &Stream) {
     let first = timeout(STRANGER_LIMIT, first_line).await.ok().flatten();
     let error = IpcError {
         code: ErrorCode::Forbidden,
-        message: "This user may not control Ekorre. An administrator can allow it with \
-                  `ekorred authorize`."
+        message: "This account is not authorized to control Ekorre. An administrator can \
+                  authorize it with: ekorred authorize <user>"
             .to_owned(),
     };
     let refusal = ServerMessage::Response {
@@ -379,8 +379,8 @@ fn greet(request: &Request) -> Outcome {
         Request::Hello { protocol } => refuse(
             ErrorCode::ProtocolMismatch,
             format!(
-                "This program speaks protocol {protocol} and the Ekorre service speaks \
-                 {PROTOCOL_VERSION}. Install Ekorre again."
+                "Client protocol version {protocol} does not match the Ekorre service \
+                 ({PROTOCOL_VERSION}). Reinstall Ekorre."
             ),
         ),
         _ => refuse(
