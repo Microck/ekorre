@@ -103,7 +103,7 @@ mod unix {
 
         lab.start_daemon();
         window.shows("Disconnected");
-        window.shows("Apps go online directly. Websites see your real address.");
+        window.shows("Add a proxy to pick a country.");
         passed("the window finds the daemon by itself");
 
         lab.fills_the_inventory(&world);
@@ -467,7 +467,7 @@ mod unix {
                 let status = self.status();
                 assert!(self.is_connected_to(country), "{status:?}");
                 assert_eq!(status.protection, Protection::FullDevice);
-                window.shows("Every app on this device goes online through your proxy.");
+                window.shows("Connected");
                 window.shows(exit);
                 window.shows(name);
             }
@@ -502,15 +502,15 @@ mod unix {
         fn changes_the_mode(&self, window: &mut Window) {
             assert_eq!(self.text(&["mode"], ""), "tunnel\n");
             self.text(&["mode", "system-proxy"], "");
-            window.shows("Only some apps use your proxy. Others go online directly, and nothing is blocked if it fails.");
-            window.hides("Every app on this device goes online through your proxy.");
+            window.shows("Apps that ignore the system proxy connect directly. No kill switch.");
+            window.shows("Partly connected");
             let status = self.status();
             assert_eq!(status.protection, Protection::ProxyAwareAppsOnly);
             assert!(
                 matches!(status.state, TunnelState::Connected { mode, .. } if mode == Mode::SystemProxy)
             );
             self.text(&["mode", "tunnel"], "");
-            window.shows("Every app on this device goes online through your proxy.");
+            window.shows("Connected");
             assert_eq!(self.status().protection, Protection::FullDevice);
             passed(
                 "the mode changes under a live connection, and the window claims no more than is true",
@@ -539,7 +539,7 @@ mod unix {
             window.is_accessible("blocked");
 
             self.text(&["wifi-signin", "--minutes", "1"], "");
-            window.shows("Web pages open without your proxy for");
+            window.shows("Web traffic and DNS bypass your proxy for");
             let status = self.status();
             assert!(
                 matches!(&status.state, TunnelState::Disconnected { resume: Some(resume), .. }
@@ -554,14 +554,14 @@ mod unix {
 
         fn disconnects(&self, window: &mut Window) {
             let text = self.text(&["disconnect"], "");
-            assert!(text.starts_with("Not connected\n"), "{text}");
+            assert!(text.starts_with("Disconnected\n"), "{text}");
             let status = self.status();
             assert_eq!(status.protection, Protection::None);
             assert!(
                 matches!(status.state, TunnelState::Disconnected { resume: None, .. }),
                 "{status:?}"
             );
-            window.shows("Apps go online directly. Websites see your real address.");
+            window.shows("Disconnected");
         }
 
         fn moves_the_configuration(&self) {
@@ -778,7 +778,7 @@ mod unix {
             wait("the CLI sees the end of it", || {
                 (lab.status().protection == Protection::None).then_some(())
             });
-            self.shows("Apps go online directly. Websites see your real address.");
+            self.shows("Disconnected");
             passed("the window connects and disconnects");
         }
 

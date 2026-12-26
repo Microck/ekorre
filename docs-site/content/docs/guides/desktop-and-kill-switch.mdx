@@ -76,7 +76,7 @@ Open **Settings** (gear icon in the header) and choose a mode under **Routing**,
 | `system-proxy` | **System proxy only** | `ekorre mode system-proxy` | Only apps that honor OS desktop proxy settings (`gsettings`, `kwriteconfig6`, systemd user environment, `networksetup`, or WinINET). | None. Apps that ignore OS proxy settings connect directly. |
 
 <Callout type="warn" title="System proxy mode has no kill switch">
-Never treat `system-proxy` mode as protected. The desktop panel shows **PARTLY CONNECTED** in amber and keeps `Only some apps use your proxy. Others go online directly, and nothing is blocked if it fails.` visible even when **Connection details** is closed.
+Never treat `system-proxy` mode as protected. The desktop panel shows **PARTLY CONNECTED** in amber and keeps `Apps that ignore the system proxy connect directly. No kill switch.` visible even when **Connection details** is closed.
 </Callout>
 
 ## What blocked means

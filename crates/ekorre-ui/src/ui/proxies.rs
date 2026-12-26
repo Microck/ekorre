@@ -121,7 +121,7 @@ pub fn detail(s: &State, id: SourceId) -> El {
         let value = match (source.country_override, source.countries.first()) {
             (Some(country), _) => country.name().to_owned(),
             (None, Some(country)) if asks => country.name().to_owned(),
-            (None, Some(country)) => format!("{}, observed", country.name()),
+            (None, Some(country)) => format!("{} (detected)", country.name()),
             (None, None) => "Not set".to_owned(),
         };
         children.push(group(
@@ -134,8 +134,7 @@ pub fn detail(s: &State, id: SourceId) -> El {
         ));
         if asks {
             children.push(hint(
-                "Ekorre asks the provider for the country you connect to, so this proxy works for \
-                 any of them.",
+                "Ekorre asks your provider for the country you choose. Availability varies.",
             ));
         }
     }
@@ -490,7 +489,7 @@ fn connection(form: &AccountForm, uses_port: bool) -> Vec<El> {
         let chosen = schemes.iter().position(|scheme| *scheme == form.scheme);
         parts.push(segments(
             "account-scheme",
-            "Type",
+            "Protocol",
             &names,
             chosen,
             |s, index| {
@@ -510,8 +509,8 @@ fn connection(form: &AccountForm, uses_port: bool) -> Vec<El> {
             },
         ));
         parts.push(hint(
-            "Use Sticky IP for sites that sign you out when your IP changes. Sessions last until \
-             you disconnect or switch countries.",
+            "Use Sticky IP for sites that sign you out when your IP changes. Ekorre keeps the \
+             same session until you disconnect or switch countries, within your provider's limit.",
         ));
     }
     if uses_port {

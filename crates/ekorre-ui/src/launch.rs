@@ -97,7 +97,7 @@ impl Browser {
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
-                    format!("Could not find {}.", self.name()),
+                    format!("{} was not found.", self.name()),
                 )
             })
     }
@@ -157,7 +157,7 @@ fn app_command(path: PathBuf, lease: &Lease) -> io::Result<Command> {
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
     {
-        return Err(io::Error::other("Choose an executable file."));
+        return Err(io::Error::other("Choose an executable app file."));
     }
     let mut command = Command::new(path);
     let server = format!(

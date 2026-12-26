@@ -85,15 +85,15 @@ const MESSAGES: Record<TemplateErrorCode, string> = {
   unknown_placeholder: "The template uses a placeholder that does not exist.",
   stray_brace: "The template has a { or } that is not part of a placeholder.",
   no_country: "The template needs {country} or {country_upper} in each of its forms.",
-  session_in_rotating: "{session} belongs only in the sticky form.",
-  no_session_in_sticky: "The sticky form needs {session} or an endpoint of its own.",
-  no_scheme: "The template lists no proxy type.",
+  session_in_rotating: "{session} belongs only in the sticky IP template.",
+  no_session_in_sticky: "The sticky IP template needs {session} or its own endpoint.",
+  no_scheme: "The template lists no proxy protocol.",
   bad_endpoint: "The endpoint must have the form host:port.",
   scheme_endpoint_not_offered:
     "The template lists a scheme endpoint for a protocol it does not offer.",
-  scheme_not_offered: "The provider does not list this proxy type.",
+  scheme_not_offered: "The provider does not support this protocol.",
   port_missing: "This provider needs a port.",
-  sticky_unsupported: "This provider has no sticky form.",
+  sticky_unsupported: "This provider does not support sticky IP.",
   no_countries: "Choose at least one country.",
 };
 

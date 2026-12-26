@@ -355,7 +355,7 @@ try {
       title: "Disconnected",
       place: "",
       address: "",
-      details: "This browser goes online directly. Import proxies, or start the desktop app.",
+      details: "Import proxies, or start the desktop app.",
       logo: UNMASKED,
     });
     await popup.shot("popup-empty", 340, 540);
@@ -470,7 +470,7 @@ try {
       await connectTo("203.0.113.9:1080", "Country not set");
       await waitForPlace("203.0.113.9:1080");
       const { details, logo } = await waitFor("Blocked connection");
-      assert.equal(details, "No web traffic leaves this browser. A SOCKS5 login needs the desktop app.");
+      assert.equal(details, "Regular browser traffic is blocked. A SOCKS5 login needs the desktop app.Private windows connect directly. Allow Ekorre in private windows in your browser's extension settings.");
       assert.equal(logo, MASKED);
       assert.match(await tab.visit(site("socks")), /ERR_PROXY/);
       await popup.shot("popup-blocked", 340, 540);
@@ -501,7 +501,7 @@ try {
       await connectTo("Sweden", "Gate");
       await waitForPlace("Sweden");
       const { details } = await waitFor("Connected", "Gate");
-      assert.match(details, /^Only this browser uses the proxy\.Private windows go online directly/);
+      assert.match(details, /^Only this browser uses the proxy\.Private windows connect directly/);
       assert.deepEqual(await onMap(), { ring: GREEN, country: "SE", head: MASKED });
       await popup.shot("popup-connected", 340, 540);
       await measurePopup("connected, with the notice about private windows");

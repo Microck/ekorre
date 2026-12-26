@@ -194,7 +194,7 @@ impl Service {
                 .and_then(Path::parent)
                 .map(|folder| folder.join(format!("ekorre-nmh{}", std::env::consts::EXE_SUFFIX)))
                 .filter(|program| program.is_file())
-                .ok_or("Its program (ekorre-nmh) is missing. Install Ekorre again.")?;
+                .ok_or("The native host binary (ekorre-nmh) is missing. Reinstall Ekorre.")?;
             let output = Command::new(program)
                 .arg(command.argument())
                 .output()
@@ -876,7 +876,7 @@ mod tests {
         };
         assert_eq!(
             message,
-            "The configuration has version 7, and this Ekorre reads only version 1."
+            "Configuration version 7 is not supported; this version of Ekorre reads version 1."
         );
     }
 }

@@ -46,7 +46,7 @@ pub(super) async fn load(ruleset: &str) -> Result<(), PlatformError> {
     // The output of `nft` quotes the rules, and those name the user's proxies.
     let stderr = String::from_utf8_lossy(&output.stderr);
     let message = if stderr.contains("Operation not permitted") {
-        "nft may not change the firewall"
+        "nft does not have permission to change the firewall"
     } else {
         "nft refused the rules"
     };

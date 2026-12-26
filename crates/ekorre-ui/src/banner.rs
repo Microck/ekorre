@@ -197,8 +197,14 @@ impl Banner {
             ),
             Problem::NotAllowed => (
                 "refused this account",
-                "This account is not authorized to control Ekorre. An administrator can allow it with: ekorred authorize <user>"
-                    .to_owned(),
+                if cfg!(windows) {
+                    "This account is not authorized to control Ekorre. An administrator can \
+                     authorize it with: ekorred authorize <SID>"
+                } else {
+                    "This account is not authorized to control Ekorre. An administrator can \
+                     authorize it with: sudo ekorred authorize <user>"
+                }
+                .to_owned(),
             ),
             Problem::Closed => (
                 "closed the connection unexpectedly",
@@ -251,7 +257,8 @@ impl Banner {
             Problem::NotAllowed => (
                 "Status unknown",
                 [
-                    "This account may not control Ekorre yet, so protection status is unknown.",
+                    "This account does not have permission to control Ekorre yet, so protection \
+                     status is unknown.",
                     "Allow it once to use Ekorre here. macOS asks for an administrator's password.",
                 ],
                 Action::Allow,
@@ -260,7 +267,7 @@ impl Banner {
             Problem::UnexpectedReply | Problem::Refused(_) => (
                 "Status unknown",
                 [
-                    "Ekorre's background service does not fit this version of the app, so \
+                    "Ekorre's background service does not match this version of the app, so \
                      protection status is unknown.",
                     "Repair Ekorre to bring both to the same version. macOS asks for your password.",
                 ],
@@ -280,8 +287,7 @@ impl Banner {
     pub fn setting_up(self) -> Self {
         Self {
             lines: vec![
-                "Enter your password in the window from macOS. After that, it can take a minute."
-                    .to_owned(),
+                "Enter your password in the macOS prompt. Setup can take a minute.".to_owned(),
             ],
             main_enabled: false,
             ..self
@@ -315,15 +321,14 @@ impl Banner {
     pub fn online(status: &Status, chosen: Option<CountryCode>, now: UnixMillis) -> Self {
         let state = &status.state;
         let (look, title, lines) = match status.protection {
-            Protection::FullDevice => (
-                Look::Connected,
-                label(Look::Connected),
-                vec!["Every app on this device goes online through your proxy.".to_owned()],
-            ),
+            Protection::FullDevice => (Look::Connected, label(Look::Connected), vec![]),
             Protection::ProxyAwareAppsOnly => (
                 Look::ProxyBypass,
                 label(Look::ProxyBypass),
-                vec!["Only some apps use your proxy. Others go online directly, and nothing is blocked if it fails.".to_owned()],
+                vec![
+                    "Apps that ignore the system proxy connect directly. No kill switch."
+                        .to_owned(),
+                ],
             ),
             Protection::Blocking => blocking(state),
             Protection::None => unprotected(state),
@@ -442,11 +447,7 @@ fn unprotected(state: &TunnelState) -> Text {
             // The countdown says it all, together with how long it lasts.
             vec![],
         ),
-        TunnelState::Disconnected { .. } => (
-            Look::Disconnected,
-            label(Look::Disconnected),
-            vec!["Apps go online directly. Websites see your real address.".to_owned()],
-        ),
+        TunnelState::Disconnected { .. } => (Look::Disconnected, label(Look::Disconnected), vec![]),
         TunnelState::Connecting { mode, stage, .. } => (
             Look::Connecting,
             label(Look::Connecting),
@@ -466,12 +467,12 @@ fn unprotected(state: &TunnelState) -> Text {
             Look::Connecting,
             "Disconnecting".to_owned(),
             // The state does not say which mode ends, so this must be true in both.
-            vec!["Websites may see your real address.".to_owned()],
+            vec!["Websites may see your public IP address.".to_owned()],
         ),
         // Only system-proxy mode gets here. It has no firewall, so "blocked" would be a lie.
         TunnelState::Blocked { reason, .. } => {
             let mut lines = vec![
-                "Apps that use the system proxy cannot connect. Other apps go online directly."
+                "Apps that use the system proxy cannot connect. Other apps connect directly."
                     .to_owned(),
                 sentence(&reason.to_string()),
             ];
@@ -486,7 +487,7 @@ fn unprotected(state: &TunnelState) -> Text {
             Look::Blocked,
             "Not protected".to_owned(),
             vec![
-                "Websites may see your real address.".to_owned(),
+                "Websites may see your public IP address.".to_owned(),
                 sentence(&reason.to_string()),
                 match reason {
                     ErrorReason::FirewallFailed { .. } => {
@@ -630,7 +631,7 @@ fn countdown(status: &Status, now: UnixMillis) -> Option<String> {
             },
             Protection::None,
         ) => Some(format!(
-            "Web pages open without your proxy for {}. Then Ekorre reconnects to {}.",
+            "Web traffic and DNS bypass your proxy for {}. Then Ekorre reconnects to {}.",
             time_left(resume.at, now),
             resume.country.name()
         )),

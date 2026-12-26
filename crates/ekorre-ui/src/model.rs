@@ -11,9 +11,10 @@ use std::{
 };
 
 use ekorre_core::{
-    ConfigExport, CountryCode, ImportOutcome, Settings, SourceId, SourceView, TunnelState,
-    UnixMillis,
+    CheckUrlError, ConfigError, ConfigExport, CountryCode, ImportOutcome, Settings, SourceId,
+    SourceView, TunnelState, UnixMillis,
     ipc::{Client, ClientError, Event},
+    sentence,
 };
 use rune::{
     Image, ImageCache, LiveRegion, TextEdit, Tx, Waker,
@@ -367,7 +368,8 @@ impl State {
                     )
                 {
                     banner.lines = vec![
-                        "Only separate windows have routes. Other apps connect directly."
+                        "Only separate windows use your proxy. Other apps connect directly, and \
+                         websites may see your public IP address."
                             .to_owned(),
                     ];
                 }
@@ -664,7 +666,7 @@ impl State {
                 let news = if *change == Change::Remove {
                     self.leave_for(vec![]);
                     self.daemon = Daemon::Offline(Problem::NotRunning);
-                    "The background service is gone. You can move Ekorre to the Trash now."
+                    "Background service removed. You can move Ekorre to the Trash now."
                 } else {
                     if matches!(self.daemon, Daemon::Offline(_)) {
                         self.daemon = Daemon::Starting;
@@ -941,12 +943,18 @@ impl State {
                 self.window_browser = Some(browser);
                 self.back(tx);
                 self.tell(
-                    "The original window keeps its connection. Open starts a new profile.".into(),
+                    format!(
+                        "Existing windows keep their current connection. Select \"Open {}\" to \
+                         start a separate window.",
+                        browser.name()
+                    ),
                     tx,
                 );
             } else {
                 self.fail(
-                    "This browser is unavailable for isolated launches.".into(),
+                    "Ekorre could not find this browser for a separate window. Install it in a \
+                     standard location and restart Ekorre."
+                        .into(),
                     tx,
                 );
             }
@@ -959,7 +967,10 @@ impl State {
         {
             self.executable = Some(path);
         } else {
-            self.fail("Choose a program with a readable path.".into(), tx);
+            self.fail(
+                "That app path contains unsupported characters. Choose another app.".into(),
+                tx,
+            );
         }
     }
 
@@ -1208,12 +1219,15 @@ impl State {
             exit_check_url: address.clone(),
             ..Settings::default()
         };
-        if checked.validate().is_err() {
-            self.settings.error = Some((
-                Field::ExitCheck,
-                "The address must start with https://, or the proxy could forge the answer."
-                    .to_owned(),
-            ));
+        if let Err(error) = checked.validate() {
+            let message = match error {
+                ConfigError::BadExitCheckUrl(CheckUrlError::NotHttps) => {
+                    "The URL must start with https://, or the proxy could forge the answer."
+                        .to_owned()
+                }
+                other => sentence(&other.to_string()),
+            };
+            self.settings.error = Some((Field::ExitCheck, message));
             return;
         }
         self.settings.error = None;
@@ -1331,7 +1345,7 @@ fn count_down(state: &mut State, tx: &mut Tx) -> bool {
 fn failed(task: &Task) -> &'static str {
     match task {
         Task::PickWindow => "Could not identify that window.",
-        Task::Launch => "Could not launch.",
+        Task::Launch => "Could not open the app.",
         Task::Connect => "Could not connect.",
         Task::Disconnect => "Could not disconnect.",
         Task::SignIn => "Could not open the network for signing in.",
@@ -1344,7 +1358,7 @@ fn failed(task: &Task) -> &'static str {
         Task::Export => "The configuration was not saved.",
         Task::ReadConfig => "The file cannot be used, and nothing was changed.",
         Task::ImportConfig => "The configuration was not replaced.",
-        Task::BrowserLink => "The browser link did not run.",
+        Task::BrowserLink => "Could not run the browser native host.",
         Task::CheckForUpdate => "Could not check for updates.",
         Task::Setup(Change::Install) => "Ekorre was not set up.",
         Task::Setup(Change::Authorize) => "This account was not allowed.",

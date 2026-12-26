@@ -107,7 +107,7 @@ fn routing(s: &State, settings: &Settings) -> Vec<El> {
                 "mode-tunnel",
                 Mode::Tunnel,
                 "Whole device",
-                "Routes every app through your proxy and blocks traffic if the proxy drops.",
+                "Routes device traffic through your proxy and blocks internet traffic if it drops.",
             ),
             mode(
                 "mode-proxy",
@@ -137,9 +137,9 @@ fn connection(s: &State, settings: &Settings) -> Vec<El> {
     } else if !can_start {
         "Add a proxy first."
     } else if settings.can_block_while_idle() && !cfg!(target_os = "macos") {
-        "The internet is blocked until that connection is ready."
+        "Connects automatically at startup. Internet traffic is blocked until connected."
     } else {
-        "Ekorre connects by itself. Until then, apps go online directly."
+        "Connects automatically at startup. Apps connect directly until connected."
     };
     let start = switch(
         "auto-connect",
@@ -166,8 +166,8 @@ fn connection(s: &State, settings: &Settings) -> Vec<El> {
         "failover",
         "Fail over within country",
         &[
-            "Switches to another proxy in the same country if the active one fails. Disabled for \
-             sticky IP accounts.",
+            "Switches to another proxy in the same country if the active one fails. Does not \
+             apply to sticky IP accounts.",
         ],
         settings.failover,
         is_free,
@@ -191,8 +191,7 @@ fn network(s: &State, settings: &Settings) -> Vec<El> {
     let is_free = !s.is_busy(&Task::SaveSettings);
     let can_block = settings.can_block_while_idle();
     let about_block = if can_block {
-        "Blocks all traffic until you connect. Separate from the kill switch while connected, \
-         which is always on."
+        "Blocks internet traffic until you connect. The kill switch while connected is always on."
     } else {
         "Requires whole-device mode. System proxy mode cannot block traffic."
     };
@@ -215,7 +214,8 @@ fn network(s: &State, settings: &Settings) -> Vec<El> {
         &[
             "Reach printers and shared folders directly. Use IP addresses for local devices \
              because DNS still routes through the proxy.",
-            "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, fc00::/7, fe80::/10",
+            "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 224.0.0.0/4, \
+             255.255.255.255/32, fc00::/7, fe80::/10, ff02::/16",
         ],
         settings.allow_lan,
         is_free,
@@ -241,9 +241,20 @@ fn has_settings(s: &State) -> bool {
 
 pub fn data(s: &State) -> El {
     // The service can go away while a page is open.
-    if !has_settings(s) {
+    let Some(settings) = s.online().and_then(|online| online.settings.as_ref()) else {
         return body([no_settings(s)]);
-    }
+    };
+    let cap_hint = match settings.mode {
+        Mode::Tunnel => {
+            "Blocks internet traffic once local byte counts reach this cap. Because counts are \
+             estimates, set the cap slightly below your plan limit."
+        }
+        Mode::SystemProxy => {
+            "Stops proxy traffic once local byte counts reach this cap. Apps that ignore the \
+             system proxy still connect directly. Because counts are estimates, set the cap \
+             slightly below your plan limit."
+        }
+    };
     let t = theme();
     let form = &s.settings;
     let cap = block("data")
@@ -268,10 +279,7 @@ pub fn data(s: &State) -> El {
             Some(usize::from(form.unit == Unit::Gb)),
             |s, index| s.settings.unit = [Unit::Mb, Unit::Gb][index],
         ))
-        .child(hint(
-            "Blocks all traffic once local byte counts reach this cap. Because counts are \
-             estimates, set the cap slightly below your plan limit.",
-        ))
+        .child(hint(cap_hint))
         .child(
             button(
                 "save-cap",
@@ -367,7 +375,8 @@ pub fn configuration(s: &State) -> El {
         };
         return body([question(
             &format!(
-                "This replaces all proxies and settings with the {} in this file. {passwords}",
+                "This replaces all proxies, accounts, and settings with the {} in this file. \
+                 {passwords}",
                 crate::import::proxies(count)
             ),
             "Replace config",
@@ -377,7 +386,7 @@ pub fn configuration(s: &State) -> El {
     body([block("configuration")
         .gap(theme().space.s3)
         .child(hint(
-            "Exports proxies, usernames, and settings. Passwords are excluded.",
+            "Exports proxies, accounts, usernames, and settings. Passwords are excluded.",
         ))
         .child(
             button(
@@ -418,11 +427,15 @@ pub fn configuration(s: &State) -> El {
         )])
 }
 
-fn no_dialog(error: &str) -> String {
-    format!(
-        "The file dialog did not open: {error}. On Linux it needs a desktop portal, such as \
-         xdg-desktop-portal-gtk."
-    )
+pub(super) fn no_dialog(error: &str) -> String {
+    if cfg!(target_os = "linux") {
+        format!(
+            "The file dialog did not open: {error}. On Linux it needs a desktop portal, such as \
+             xdg-desktop-portal-gtk."
+        )
+    } else {
+        format!("The file dialog did not open: {error}.")
+    }
 }
 
 pub fn browser(s: &State) -> El {
@@ -471,9 +484,9 @@ pub fn service(s: &State) -> El {
     }
     if s.confirm == Some(Confirm::RemoveService) {
         return body([question(
-            "Ekorre disconnects, and apps go online directly, without a proxy. Your proxies and \
-             their passwords stay on this Mac for the next time. If you do not want that, cancel \
-             and remove them under Proxies first.",
+            "Ekorre will disconnect, and apps will connect directly. Your saved proxies and \
+             passwords stay on this Mac. Cancel and remove them in Proxies first if you want them \
+             deleted.",
             "Remove service",
             "Cancel",
         )]);
@@ -482,7 +495,7 @@ pub fn service(s: &State) -> El {
     let is_free = !s.is_setting_up();
     let state = match s.online() {
         Some(online) => format!("Version {} is running.", online.daemon_version),
-        None => "It is not running.".to_owned(),
+        None => "Background service is not running.".to_owned(),
     };
     let label = if s.has_update() {
         "Update service"
@@ -494,18 +507,18 @@ pub fn service(s: &State) -> El {
             .gap(t.space.s3)
             .child(remark(state))
             .child(hint(
-                "It carries your traffic and blocks it when a proxy fails, also while this window \
-                 is closed.",
+                "Routes your traffic and blocks it if a proxy fails, even when this window is \
+                 closed.",
             ))
             .child(
                 button("repair-service", label, Kind::Secondary, is_free)
                     .on_press(|s: &mut State, _: &mut Tx| s.set_up(Change::Install)),
             )
             .child(hint(if is_free {
-                "Installs it again from this app and keeps your proxies. Your internet pauses for \
-                 a few seconds, and macOS asks for your password."
+                "Reinstalls the service from this app and keeps your proxies. Your internet will \
+                 pause for a few seconds, and macOS will ask for your password."
             } else {
-                "Enter your password in the window from macOS. After that, it can take a minute."
+                "Enter your password in the macOS prompt. Setup can take a minute."
             })),
         section("Uninstall"),
         block("uninstall")
@@ -531,20 +544,20 @@ pub fn service(s: &State) -> El {
 fn limits() -> Vec<&'static str> {
     let mut limits = vec![
         "Your proxy provider can see every site and server that you connect to.",
-        "Ping and other traffic that is neither TCP nor UDP does not work while connected.",
+        "Ping and other non-TCP, non-UDP traffic does not work while connected.",
     ];
     if cfg!(target_os = "macos") {
         limits.push("Nothing is protected before the Ekorre service starts, right after a boot.");
     }
     if cfg!(windows) {
         limits.push(
-            "Windows Sandbox, Hyper-V machines, and WSL on Windows 10 can go around the block.",
+            "Windows Sandbox, Hyper-V machines, and WSL on Windows 10 can bypass the firewall.",
         );
     }
     if cfg!(target_os = "linux") {
         limits.push(
-            "Passwords are in a file that only the administrator can open. Encrypt your disk to \
-             protect them from someone who takes the computer.",
+            "Proxy passwords are stored in a root-only file without extra encryption. Use \
+             full-disk encryption to protect them if your device is stolen.",
         );
     }
     limits
@@ -595,8 +608,8 @@ pub fn about(s: &State) -> El {
     }
     if s.tray_shown == Some(false) {
         facts = facts.child(remark(
-            "This desktop shows no tray icons. After you close the window, start Ekorre again to \
-             see it.",
+            "This desktop does not show tray icons. If you close this window, reopen Ekorre from \
+             your app launcher.",
         ));
     }
     body([

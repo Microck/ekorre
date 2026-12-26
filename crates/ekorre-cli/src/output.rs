@@ -42,7 +42,7 @@ fn fields(rows: &[(&str, String)]) -> String {
 pub fn headline(state: &TunnelState) -> String {
     match state {
         TunnelState::Disconnected { blocking: true, .. } => {
-            "Not connected. Traffic is blocked".to_owned()
+            "Disconnected. Traffic is blocked".to_owned()
         }
         TunnelState::Disconnected {
             resume: Some(resume),
@@ -51,7 +51,7 @@ pub fn headline(state: &TunnelState) -> String {
             "Wi-Fi sign-in active. Reconnecting to {} afterward",
             resume.country.name()
         ),
-        TunnelState::Disconnected { .. } => "Not connected".to_owned(),
+        TunnelState::Disconnected { .. } => "Disconnected".to_owned(),
         TunnelState::Connecting {
             country,
             mode,
@@ -192,7 +192,7 @@ pub fn sources(sources: &[SourceView]) -> String {
             ]
         })
         .collect();
-    table(&["ID", "PROXY", "TYPE", "USERNAME", "COUNTRIES"], &rows)
+    table(&["ID", "PROXY", "PROTOCOL", "USERNAME", "COUNTRIES"], &rows)
 }
 
 fn codes(countries: &[CountryCode]) -> String {
@@ -216,7 +216,7 @@ pub fn templates(templates: &[ProviderTemplate]) -> String {
             ]
         })
         .collect();
-    table(&["ID", "PROVIDER", "TYPES", "DOCUMENTATION"], &rows)
+    table(&["ID", "PROVIDER", "PROTOCOLS", "DOCUMENTATION"], &rows)
 }
 
 pub fn import_rows(rows: &[ImportRow]) -> String {
@@ -244,7 +244,7 @@ pub fn import_rows(rows: &[ImportRow]) -> String {
                 ImportOutcome::Ambiguous { readings } => (
                     "skipped".to_owned(),
                     format!(
-                        "this could be {}. Write it as http://user:password@host:port",
+                        "this could be {}. Write it as scheme://user:password@host:port",
                         readings.join(" or ")
                     ),
                 ),
@@ -303,7 +303,7 @@ pub fn usage(usage: &Usage) -> String {
     );
     if let Some(cap) = usage.monthly_cap_bytes {
         let state = if usage.cap_reached() {
-            "reached, so traffic is blocked".to_owned()
+            "reached (proxy stopped; internet blocked in tunnel mode)".to_owned()
         } else {
             let left = cap - usage.month.billing_estimate();
             format!("{} left", format_bytes(left))
@@ -499,6 +499,6 @@ Next try    in 15 s
         );
         assert!(text.contains("Monthly cap 1.0 GB: 85.0 MB left"), "{text}");
         totals.monthly_cap_bytes = Some(1);
-        assert!(usage(&totals).contains("reached, so traffic is blocked"));
+        assert!(usage(&totals).contains("internet blocked in tunnel mode"));
     }
 }

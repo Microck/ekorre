@@ -224,7 +224,7 @@ fn disconnect_waits_for_the_end() {
     });
     let ran = daemon.run(&["disconnect"], "");
     assert_eq!((ran.code, ran.err.as_str()), (0, ""));
-    assert_eq!(ran.out, "Not connected\nProtection  none\n");
+    assert_eq!(ran.out, "Disconnected\nProtection  none\n");
     assert_eq!(daemon.request(), Request::Disconnect);
 }
 
@@ -397,7 +397,7 @@ fn import_reads_stdin_and_never_prints_a_password() {
 LINE  PROXY
 1     http://203.0.113.7:8080  login alice, with password
 3     skipped                  the port is missing
-4     skipped                  this could be 203.0.113.7:8080 or 198.51.100.9:3128. Write it as http://user:password@host:port
+4     skipped                  this could be 203.0.113.7:8080 or 198.51.100.9:3128. Write it as scheme://user:password@host:port
 
 Saved 1 of 3. Skipped 2 lines. Lines without a scheme used http.
 "

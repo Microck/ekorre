@@ -99,10 +99,11 @@ fn top_notice(s: &State, banner: &Banner) -> Option<El> {
 fn update(s: &State) -> El {
     let t = theme();
     let (text, label) = if s.is_setting_up() {
-        ("Enter your password in the window from macOS.", "Updating")
+        ("Enter your password in the macOS prompt.", "Updating")
     } else {
         (
-            "Finish updating Ekorre. Your internet pauses for a few seconds.",
+            "Finish updating Ekorre's background service. Your internet will pause for a few \
+             seconds.",
             "Update",
         )
     };
@@ -308,9 +309,9 @@ fn panel(s: &State, banner: &Banner) -> El {
         scroll = scroll.child(
             paragraph(
                 format!(
-                    "For {SIGN_IN_MINUTES} minutes, web traffic and DNS bypass your proxy so you \
-                     can sign in. The network can see sites you open. Ekorre reconnects \
-                     automatically."
+                    "For {SIGN_IN_MINUTES} minutes, web traffic and DNS from any app bypass your \
+                     proxy so you can sign in. The network can see sites and servers your device \
+                     contacts. Ekorre reconnects automatically."
                 ),
                 t.label,
                 t.text,

@@ -213,7 +213,7 @@ pub struct SettingChanges {
     /// Try another proxy in the same country when one fails
     #[arg(long, value_name = "ON|OFF")]
     pub failover: Option<Switch>,
-    /// Block traffic after this much data in a month, for example 50GB, or `off`
+    /// Stop proxy traffic after this much data in a month, e.g. 50GB, or `off` (blocks internet traffic in tunnel mode)
     #[arg(long, value_name = "SIZE", value_parser = parse_cap)]
     pub cap: Option<Cap>,
     /// Connect to this country when the computer starts, or `off`

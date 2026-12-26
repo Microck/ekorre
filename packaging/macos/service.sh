@@ -63,7 +63,7 @@ check_folders() {
 # Nothing of the app counts before that, because its owner can change it at any time.
 take_app() {
   rm -rf "$folder"/setup.*
-  stage=$(mktemp -d "$folder/setup.XXXXXX") || fail "There is no room to set up Ekorre."
+  stage=$(mktemp -d "$folder/setup.XXXXXX") || fail "Could not create a temporary setup folder. Check free disk space and try again."
   trap 'rm -rf "$stage"' EXIT
   copy="$stage/Ekorre.app"
   # Without -X, the quarantine mark of a download would come along.
@@ -120,7 +120,7 @@ install_service() {
     chown root:wheel "$new" &&
     # The service reads the list for every new connection.
     "$new/ekorred" authorize "$user" >/dev/null; } 2>/dev/null ||
-    fail "The files of Ekorre could not be written. Check that this Mac has free space, then try again."
+    fail "Could not write Ekorre's service files. Check that this Mac has free space, then try again."
 
   [ -e "$bin" ] && mv "$bin" "$stage/old-bin"
   [ -e "$plist" ] && mv "$plist" "$stage/old-plist"
@@ -133,7 +133,7 @@ install_service() {
     mv "$stage/old-bin" "$bin"
     mv "$stage/old-plist" "$plist"
     start_service &&
-      fail "The new Ekorre service did not start, so the one from before is running again. $reason"
+      fail "The updated Ekorre service failed to start, so the previous version is running again. $reason"
   fi
   fail "The Ekorre service did not start. Try again. If macOS lists Ekorre as turned off under System Settings, General, Login Items, turn it on there first. $reason"
 }
@@ -153,7 +153,7 @@ remove_service() {
     [ -e "$plist" ] && start_service
     # Its log comes before the reason.
     reason=$(printf '%s\n' "$reason" | tail -n 1)
-    fail "The network settings of Ekorre could not be undone, so nothing was removed. $reason"
+    fail "Could not revert Ekorre's network settings, so the service was not removed. $reason"
   fi
   rm -rf "$bin" "$plist" "$folder/access.json" /var/run/ekorre ||
     fail "Some files of Ekorre could not be deleted. Try again."
@@ -161,7 +161,7 @@ remove_service() {
 
 problem=
 case "$user" in
-  '' | 0 | *[!0-9]*) fail "macOS did not say who is setting up Ekorre." ;;
+  '' | 0 | *[!0-9]*) fail "Could not determine which macOS account started setup." ;;
 esac
 check_folders
 case "$action" in

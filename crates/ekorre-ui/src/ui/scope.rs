@@ -8,27 +8,50 @@ use crate::{
 use ekorre_core::TunnelState;
 use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, el, icon, row, text};
 
-fn unavailable(s: &State) -> Option<&'static str> {
+fn unavailable(s: &State) -> Option<String> {
     let Some(online) = s.online() else {
-        return Some("Wait for the Ekorre service to reconnect.");
+        return Some("The Ekorre service is not running. Go back and try again.".to_owned());
     };
-    if !matches!(
-        online.status.state,
+    match &online.status.state {
         TunnelState::Disconnected {
             blocking: false,
-            resume: None
+            resume: None,
+        } => {}
+        TunnelState::Disconnected {
+            blocking: true,
+            resume: None,
+        } => {
+            return Some(
+                "Turn off \"Block when disconnected\" in Settings to open a separate window."
+                    .to_owned(),
+            );
         }
-    ) {
-        return Some("Disconnect the device and turn off blocking to open a separate window.");
+        TunnelState::Error { .. } => {
+            return Some(
+                "Resolve the service error on the main screen to open a separate window."
+                    .to_owned(),
+            );
+        }
+        _ if online.settings.as_ref().is_some_and(|settings| {
+            settings.block_when_disconnected && settings.can_block_while_idle()
+        }) =>
+        {
+            return Some(
+                "Disconnect and turn off \"Block when disconnected\" to open a separate window."
+                    .to_owned(),
+            );
+        }
+        _ => return Some("Disconnect to open a separate window.".to_owned()),
     }
-    let Some(inventory) = s.inventory() else {
-        return Some("Ekorre can’t read the proxy list.");
+    let inventory = match &online.inventory {
+        Ok(inventory) => inventory,
+        Err(reason) => return Some(super::countries::unread(reason)),
     };
     (!inventory
         .countries
         .iter()
         .any(|entry| entry.country.is_some()))
-    .then_some("Add a proxy with a country to open a separate window.")
+    .then(|| "Add a proxy with a country to open a separate window.".to_owned())
 }
 
 pub fn shortcut(s: &State, page: Page, key: &'static str) -> Option<El> {
@@ -48,10 +71,14 @@ pub fn shortcut(s: &State, page: Page, key: &'static str) -> Option<El> {
             .hover_fill(t.raised_hover)
             .child(circle(7.0, t.success_indicator).a11y_hidden())
             .child(
-                text(format!("{count} open"))
-                    .font(t.label)
-                    .color(t.text)
-                    .a11y_hidden(),
+                text(if count == 1 {
+                    "1 window".to_owned()
+                } else {
+                    format!("{count} windows")
+                })
+                .font(t.label)
+                .color(t.text)
+                .a11y_hidden(),
             )
             .child(arrow())
             .on_press(move |s: &mut State, tx: &mut Tx| s.open(page, tx))
@@ -123,7 +150,10 @@ pub fn view(s: &State) -> El {
         .key("open-pick")
         .disabled(busy)
         .role("button")
-        .label(format!("Change country, {label}"))
+        .label(country.map_or_else(
+            || "Choose a country".to_owned(),
+            |c| format!("Country: {}", c.name()),
+        ))
         .w_full()
         .min_h(t.size.control)
         .items_center()
@@ -163,7 +193,7 @@ pub fn view(s: &State) -> El {
             );
         }
         let open = if busy {
-            "Opening…".to_owned()
+            "Opening".to_owned()
         } else {
             format!("Open {}", browser.name())
         };
@@ -187,10 +217,12 @@ pub fn view(s: &State) -> El {
                 .child(button("other-app", "Other app", Kind::Secondary, !busy).on_press(other));
         }
         choices = choices.child(hint(
-            "Starts signed out. Only this profile’s web traffic uses the proxy. No kill switch. Local users can use its port.",
+            "Opens a temporary, signed-out profile. No kill switch. Other apps and users on this \
+             device can use its proxy port. Quitting Ekorre ends the route.",
         ));
     } else {
-        let missing = "No supported browser found. Install Chrome, Chromium, Edge or Firefox and restart Ekorre.";
+        let missing = "No supported browser found. Install Chrome, Chromium, Edge, or Firefox and \
+                       restart Ekorre.";
         choices = choices
             .child(hint(missing))
             .child(button("other-app", "Other app", Kind::Primary, !busy).on_press(other));
@@ -257,7 +289,9 @@ pub fn routes(s: &State) -> El {
     }
     let start = s.route_offset.min((total - 1) / PAGE * PAGE);
     let end = (start + PAGE).min(total);
-    let mut parts = vec![hint("Close an app to end its route. Keep Ekorre running.")];
+    let mut parts = vec![hint(
+        "Close an app to end its route. Quitting Ekorre ends all open routes.",
+    )];
     if total > PAGE {
         parts.push(
             row()
@@ -271,7 +305,7 @@ pub fn routes(s: &State) -> El {
                     ),
                 )
                 .child(
-                    text(format!("{}–{end} of {total}", start + 1))
+                    text(format!("{}-{end} of {total}", start + 1))
                         .font(t.caption)
                         .grow(1.0),
                 )
@@ -296,9 +330,7 @@ pub fn routes(s: &State) -> El {
 pub fn other_app(s: &State) -> El {
     if s.picking_window.is_some() {
         return body([
-            hint(
-                "Click a window to identify its app. Esc cancels. The picker closes after 15 seconds.",
-            ),
+            hint("Click a window to identify its app. Press Esc to cancel, or wait 15 seconds."),
             button("cancel-pick", "Cancel", Kind::Secondary, true)
                 .on_press(|s: &mut State, _: &mut Tx| s.picking_window = None),
         ]);
@@ -310,16 +342,16 @@ pub fn other_app(s: &State) -> El {
     }
     let ready = country.is_some() && !busy && !s.is_waiting();
     let mut parts = vec![hint(
-        "Choose a trusted program. It can ignore proxy settings or reuse an existing process. Open windows keep their current connection.",
+        "Only open apps you trust. An app may ignore the proxy or reuse a window that's already \
+         open. No kill switch.",
     )];
+    let country_label = country.map_or_else(
+        || "Choose a country".to_owned(),
+        |c| format!("Country: {}", c.name()),
+    );
     parts.push(
-        button(
-            "open-pick",
-            country.map_or("Choose a country", |c| c.name()),
-            Kind::Secondary,
-            !busy,
-        )
-        .on_press(|s: &mut State, tx: &mut Tx| s.open(Page::Pick(Pick::Scope), tx)),
+        button("open-pick", &country_label, Kind::Secondary, !busy)
+            .on_press(|s: &mut State, tx: &mut Tx| s.open(Page::Pick(Pick::Scope), tx)),
     );
     if s.can_pick_window {
         parts.push(
@@ -340,18 +372,18 @@ pub fn other_app(s: &State) -> El {
         );
     }
     parts.push(
-        button("choose-app", "Choose executable", Kind::Secondary, !busy).on_press(
+        button("choose-app", "Choose app file", Kind::Secondary, !busy).on_press(
             |_: &mut State, tx: &mut Tx| {
                 tx.open_file(
                     FileDialogOptions {
-                        title: "Choose an executable".to_owned(),
+                        title: "Choose an app file".to_owned(),
                         add_to_recent: false,
                         ..Default::default()
                     },
                     |s: &mut State, answer, tx| match answer {
                         Ok(Some(path)) => s.select_program(path, tx),
                         Ok(None) => {}
-                        Err(error) => s.fail(error.0.to_string(), tx),
+                        Err(error) => s.fail(super::settings::no_dialog(&error.0), tx),
                     },
                 );
             },
@@ -362,7 +394,7 @@ pub fn other_app(s: &State) -> El {
         parts.push(
             button(
                 "launch-app",
-                if busy { "Opening…" } else { "Open this app" },
+                if busy { "Opening" } else { "Open this app" },
                 Kind::Primary,
                 ready,
             )

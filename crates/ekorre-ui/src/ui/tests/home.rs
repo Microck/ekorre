@@ -60,24 +60,20 @@ fn the_buttons_of_the_main_view_stay_inside_the_smallest_window() {
 #[test]
 fn what_is_not_safe_is_in_view_without_opening_or_scrolling_anything() {
     for (name, sentence) in [
-        ("system-proxy", "nothing is blocked if it fails."),
-        (
-            "disconnected",
-            "Apps go online directly. Websites see your real address.",
-        ),
+        ("system-proxy", "No kill switch."),
         (
             "blocked",
             "The internet is blocked on this device until Ekorre reconnects or you disconnect.",
         ),
-        ("system-proxy-failed", "Other apps go online directly."),
-        ("error", "Websites may see your real address."),
+        ("system-proxy-failed", "Other apps connect directly."),
+        ("error", "Websites may see your public IP address."),
         ("offline", "so protection status is unknown."),
         ("closed", "closed the connection unexpectedly"),
         (
             "system-proxy-connecting",
             "Apps may connect directly until the system proxy is ready.",
         ),
-        ("signing-in", "open without your proxy for"),
+        ("signing-in", "DNS bypass your proxy for"),
     ] {
         let window = open(name, NORMAL);
         assert!(!window.state.details_open, "{name}");
@@ -206,10 +202,9 @@ fn the_main_view_shows_what_the_daemon_reports() {
     for expected in [
         "Connected",
         "Sweden",
-        "Every app on this device goes online through your proxy.",
         "203.0.113.7:8080",
         "198.51.100.24, Sweden",
-        "UDP not carried",
+        "UDP unsupported",
         "2.1 GB of 5.0 GB",
         "120.0 MB this session. Estimates only. Your provider's meter decides billing.",
     ] {
@@ -223,8 +218,8 @@ fn the_main_view_shows_what_the_daemon_reports() {
     assert!(text.contains("Estimated monthly cost: 12.60."), "{text}");
 
     let text = words(&open("system-proxy", NORMAL));
-    assert!(text.contains("Only some apps use your proxy. Others go online directly, and nothing is blocked if it fails."));
-    assert!(!text.contains("Every app on this device goes"));
+    assert!(text.contains("Apps that ignore the system proxy connect directly. No kill switch."));
+    assert!(text.contains("Partly connected"));
 }
 
 #[test]
@@ -312,7 +307,10 @@ fn lines_that_ask_for_a_country_lead_to_any_of_them() {
     assert_eq!(window.state.page(), Some(Page::Countries));
 
     let page = words(&open("proxy-any-country", NORMAL));
-    assert!(page.contains("this proxy works for any of them."), "{page}");
+    assert!(
+        page.contains("Ekorre asks your provider for the country you choose."),
+        "{page}"
+    );
     assert!(page.contains("Check Israel"), "{page}");
 }
 

@@ -51,7 +51,7 @@ fn pick_x11(active: impl Fn() -> bool) -> io::Result<Option<PathBuf>> {
             let pid = String::from_utf8_lossy(&output.stdout)
                 .trim()
                 .parse::<u32>()
-                .map_err(|_| io::Error::other("This window has no local application."))?;
+                .map_err(|_| io::Error::other("This window does not report a local app."))?;
             if !status.success() || pid == std::process::id() {
                 return Ok(None);
             }

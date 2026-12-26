@@ -187,7 +187,11 @@ async function saveProxies(): Promise<void> {
     country: isCountryCode(country) ? country : null,
   });
   if (reply.type === "added" && reply.count === 0) {
-    report(importResult, "Nothing new to add. Check the lines above.", true);
+    report(
+      importResult,
+      "No new proxies to add. Valid lines are already saved, or fix any skipped lines above.",
+      true,
+    );
     return;
   }
   const count = reply.type === "added" ? reply.count : 0;
