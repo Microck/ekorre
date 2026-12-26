@@ -26,6 +26,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $ServiceName = 'Ekorre'
 
+# Started from PowerShell 7, also through the installer, Windows PowerShell inherits a list of folders
+# whose modules it cannot load, and Set-Acl is missing.
+$env:PSModulePath = Join-Path $PSHOME 'Modules'
+
 # Not as the default of the parameter: Windows PowerShell leaves $PSScriptRoot empty there when it
 # runs the script with -File, as the installer does.
 if (-not $Program) {
