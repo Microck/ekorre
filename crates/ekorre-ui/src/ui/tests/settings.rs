@@ -195,3 +195,80 @@ fn every_page_of_the_settings_opens_and_returns_the_focus() {
         assert_eq!(focused(&window).as_deref(), Some(row));
     }
 }
+
+/// A connection, and not the start of the program, begins the daily check.
+#[test]
+fn updates_are_looked_for_once_a_day_and_only_while_connected() {
+    let mut window = open("disconnected", NORMAL);
+    let is_checking = |window: &Window| window.state.is_busy(&Task::CheckForUpdate);
+    status(&mut window, idle(false));
+    status(&mut window, blocked(Mode::Tunnel, timeout(), None));
+    assert!(!is_checking(&window));
+    let now = window.state.now;
+    status(&mut window, connected(now, Mode::Tunnel));
+    assert!(is_checking(&window));
+
+    // A failure waits for the next day too, and disturbs nobody.
+    let reply = Err("GitHub gave no answer through your proxy.".to_owned());
+    apply(&mut window, Update::Reply(Task::CheckForUpdate, reply));
+    status(&mut window, connected(now, Mode::Tunnel));
+    assert!(!is_checking(&window));
+    assert_eq!(window.state.notice, None);
+}
+
+#[test]
+fn update_checks_can_be_turned_off_and_started_by_hand() {
+    let mut window = open("disconnected", NORMAL);
+    window.click("open-settings");
+    scroll_and_click(&mut window, "open-about");
+    window.frame(0.0);
+    assert!(is_checked(&window, "check-updates"));
+    assert!(element(&window, "check-for-update").disabled);
+    assert!(words(&window).contains("Connect to check."));
+
+    scroll_and_click(&mut window, "check-updates");
+    let now = window.state.now;
+    status(&mut window, connected(now, Mode::Tunnel));
+    assert!(!is_checked(&window, "check-updates"));
+    assert!(!window.state.is_busy(&Task::CheckForUpdate));
+
+    scroll_and_click(&mut window, "check-for-update");
+    assert!(window.state.is_busy(&Task::CheckForUpdate));
+}
+
+#[test]
+fn only_a_newer_release_is_offered() {
+    let mut window = open("update-failed", NORMAL);
+    assert!(words(&window).contains("Could not check for updates. GitHub gave no answer"));
+    let mut found = |latest: &str| {
+        let reply = Ok(Reply::LatestRelease(latest.to_owned()));
+        apply(&mut window, Update::Reply(Task::CheckForUpdate, reply));
+        window.state.updates.found.clone()
+    };
+    assert_eq!(found("0.0.99"), Found::Newest);
+    assert_eq!(found(env!("CARGO_PKG_VERSION")), Found::Newest);
+    let newer = Found::Newer("9.10.2".to_owned());
+    assert_eq!(found("9.10.2"), newer);
+    assert!(words(&window).contains("Ekorre 9.10.2 is available."));
+
+    // The release is still there when the next check fails.
+    let reply = Err("The connection changed. Try again.".to_owned());
+    apply(&mut window, Update::Reply(Task::CheckForUpdate, reply));
+    assert_eq!(window.state.updates.found, newer);
+    key(&mut window, Key::Escape);
+    assert!(words(&window).contains("9.10.2 available"));
+}
+
+/// The next check can be a day away.
+#[test]
+fn a_restart_remembers_a_newer_release_until_it_is_installed() {
+    let found = |latest: &str| {
+        let mut prefs = rune::prefs::Prefs::memory();
+        prefs.set("latest_release", latest).unwrap();
+        State::new(Service::detached(), &prefs, std::sync::Arc::new(|| {}))
+            .updates
+            .found
+    };
+    assert_eq!(found("9.10.2"), Found::Newer("9.10.2".to_owned()));
+    assert_eq!(found(env!("CARGO_PKG_VERSION")), Found::Unknown);
+}

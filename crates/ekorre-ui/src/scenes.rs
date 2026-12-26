@@ -16,7 +16,7 @@ use rune::{SecretInput, TextEdit, Tx};
 
 use crate::{
     banner::Problem,
-    model::{Confirm, CountryList, Daemon, Notice, Page, Pick, State},
+    model::{Confirm, CountryList, Daemon, Found, Notice, Page, Pick, State},
     service::{Inventory, Snapshot, Task, Update},
     setup::{Change, Setup},
 };
@@ -379,6 +379,15 @@ pub const SCENES: &[Scene] = &[
         s.confirm = Some(Confirm::RemoveService);
     }),
     ("about", |s| sub_page(s, Page::About)),
+    ("update-available", |s| {
+        online(s, connected(s.now, Mode::Tunnel));
+        s.pages = vec![Page::Settings, Page::About];
+        s.updates.found = Found::Newer("9.10.2".to_owned());
+    }),
+    ("update-failed", |s| {
+        scene(s, "update-available");
+        s.updates.found = Found::Failed("GitHub gave no answer through your proxy.".to_owned());
+    }),
 ];
 
 /// The time in seconds and what happens then. The daemon says most of it, as it does in the program.

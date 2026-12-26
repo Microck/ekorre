@@ -317,6 +317,13 @@ pub fn invalid(message: &str) -> IpcError {
     }
 }
 
+pub fn failed(message: &str) -> IpcError {
+    IpcError {
+        code: ErrorCode::Internal,
+        message: message.to_owned(),
+    }
+}
+
 fn invalid_config(error: ConfigError) -> IpcError {
     IpcError {
         code: ErrorCode::InvalidConfig,

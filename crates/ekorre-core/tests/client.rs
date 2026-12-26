@@ -204,6 +204,7 @@ fn each_method_takes_only_the_reply_to_its_own_request() {
             Request::GetSettings => matches!(response, Response::Settings { .. }),
             Request::ExportConfig { .. } => matches!(response, Response::Config { .. }),
             Request::OpenLease { .. } => matches!(response, Response::Lease { .. }),
+            Request::CheckForUpdate => matches!(response, Response::LatestRelease { .. }),
             _ => matches!(response, Response::Done),
         };
         replies.iter().find(is_answer).unwrap().clone()
@@ -258,6 +259,7 @@ fn each_method_takes_only_the_reply_to_its_own_request() {
                 Request::ImportConfig { document } => client.import_config(document),
                 Request::OpenLease { country } => client.open_lease(country).map(drop),
                 Request::CloseLease { lease } => client.close_lease(lease),
+                Request::CheckForUpdate => client.check_for_update().map(drop),
             }
         };
         send().unwrap();

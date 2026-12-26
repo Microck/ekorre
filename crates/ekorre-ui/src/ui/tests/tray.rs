@@ -86,3 +86,10 @@ fn the_tray_menu_connects_and_disconnects() {
     window.update(|state, tx| state.pick_from_tray("main-action", tx));
     assert!(window.state.is_busy(&Task::Disconnect));
 }
+
+/// The window can stay closed for weeks.
+#[test]
+fn the_tray_offers_a_newer_release() {
+    let state = open("update-available", NORMAL).state;
+    assert!(menu(&state).contains(&"Download Ekorre 9.10.2".to_owned()));
+}

@@ -18,9 +18,9 @@ use rune::{A11yAuditOptions, Env, Key, KeyEvent, Mods, Runtime, TrayItem};
 use super::*;
 use crate::{
     banner::Problem,
-    model::{Confirm, Daemon, Pick, poll},
+    model::{Confirm, Daemon, Found, Pick, poll},
     scenes::{self, SCENES, blocked, connected, connecting, country, id, idle, scene, timeout},
-    service::{Inventory, Reply, Task, Update},
+    service::{Inventory, Reply, Service, Task, Update},
     theme::{FONTS, Logo, TrayMark},
 };
 

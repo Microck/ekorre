@@ -1,7 +1,7 @@
 //! The state behind the window, and everything that changes it.
 //!
 //! The daemon owns the truth. This side keeps the last thing it said, the forms that the user is
-//! filling in, and two preferences that only the window needs.
+//! filling in, and the preferences that only the window needs.
 
 use std::{
     collections::BTreeSet,
@@ -40,9 +40,16 @@ const HEAD_SIZE: f32 = 48.0;
 /// Three times its size stays sharp on every common display scale.
 const LOGO_SCALE: f32 = 3.0;
 
-/// The keys of the two preferences. They stay on this side, because the daemon has no use for them.
+/// The keys of the preferences. They stay on this side, because the daemon has no use for them.
 const RECENT: &str = "recent_countries";
 const PRICE: &str = "price_per_gb_thousandths";
+const CHECK_UPDATES: &str = "check_updates";
+const LAST_UPDATE_CHECK: &str = "last_update_check";
+const LATEST_RELEASE: &str = "latest_release";
+
+/// The page of one release follows, such as "0.1.2".
+const RELEASE_PAGE: &str = "https://github.com/Microck/ekorre/releases/tag/v";
+const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub enum Daemon {
     Starting,
@@ -134,6 +141,26 @@ pub enum Field {
     ExitCheck,
 }
 
+/// What is known about newer releases. Ekorre only tells the user, who downloads and installs one.
+pub struct Updates {
+    /// Whether to look once a day.
+    pub is_automatic: bool,
+    /// When the last check began, so that failures do not repeat all day either.
+    last_check: Option<UnixMillis>,
+    pub found: Found,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// No newer release is known, and no check has ended since the program started.
+    Unknown,
+    Newest,
+    /// The version of a newer release.
+    Newer(String),
+    /// Why the last check failed.
+    Failed(String),
+}
+
 /// Something just happened that the squirrel answers with one short move. It lasts until the next
 /// change or page, so that coming back to the main view does not play it again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,7 +203,8 @@ pub struct State {
     pub recent: Vec<CountryCode>,
     /// In thousandths, for each GB. The currency is the user's own.
     pub price: Option<u64>,
-    /// Where the two preferences are saved. `None` in tests and headless runs.
+    pub updates: Updates,
+    /// Where the preferences are saved. `None` in tests and headless runs.
     prefs_file: Option<PathBuf>,
     /// The clock that countdowns and "5 min ago" read.
     pub now: UnixMillis,
@@ -229,6 +257,15 @@ impl State {
             chosen: None,
             recent,
             price,
+            updates: Updates {
+                is_automatic: prefs.get(CHECK_UPDATES).unwrap_or(true),
+                last_check: prefs.get(LAST_UPDATE_CHECK).map(UnixMillis),
+                // The next check can be a day away, so a restart must not hide what is known.
+                found: prefs
+                    .get::<String>(LATEST_RELEASE)
+                    .filter(|latest| is_newer(latest))
+                    .map_or(Found::Unknown, Found::Newer),
+            },
             prefs_file: prefs.path().map(Path::to_owned),
             now: SystemTime::now().into(),
             search: TextEdit::default(),
@@ -397,11 +434,16 @@ impl State {
             Update::Reply(task, result) => {
                 self.busy.retain(|busy| *busy != task);
                 match result {
+                    // Most checks start by themselves, so a failure shows only on their page.
+                    Err(message) if task == Task::CheckForUpdate => {
+                        self.note_release(Found::Failed(message), tx);
+                    }
                     Ok(reply) => self.finish(&task, reply, tx),
                     Err(message) => self.fail(format!("{} {message}", failed(&task)), tx),
                 }
             }
         }
+        self.check_when_due();
         self.give_cue(&before);
         self.refresh_tray();
     }
@@ -538,6 +580,16 @@ impl State {
                 self.tell("Configuration replaced.".to_owned(), tx);
             }
             (Task::BrowserLink, Reply::BrowserLink(text)) => self.browser = Some(text),
+            (_, Reply::LatestRelease(latest)) => {
+                let known = latest.clone();
+                self.save(move |prefs| prefs.set(LATEST_RELEASE, &known));
+                let found = if is_newer(&latest) {
+                    Found::Newer(latest)
+                } else {
+                    Found::Newest
+                };
+                self.note_release(found, tx);
+            }
             (Task::Setup(change), Reply::Setup(Outcome::Done)) => {
                 self.setup.refresh();
                 let news = if *change == Change::Remove {
@@ -594,7 +646,89 @@ impl State {
         self.chosen = Some(country);
     }
 
+    // Updates of the app.
+
+    pub fn newer_release(&self) -> Option<&str> {
+        match &self.updates.found {
+            Found::Newer(version) => Some(version),
+            Found::Unknown | Found::Newest | Found::Failed(_) => None,
+        }
+    }
+
+    /// Whether a proxy carries traffic now. The daemon refuses to check without one.
+    pub fn can_check_for_update(&self) -> bool {
+        self.online()
+            .is_some_and(|online| matches!(online.status.state, TunnelState::Connected { .. }))
+    }
+
+    /// Everything that the daemon says ends here, and it reports usage while traffic flows. So a long
+    /// connection gets its daily check without a timer, and an idle one stays quiet.
+    fn check_when_due(&mut self) {
+        let is_due = self.updates.last_check.is_none_or(|last| {
+            // A clock that went back must not put the next check off.
+            let since = self.now.0.checked_sub(last.0);
+            since.is_none_or(|since| u128::from(since) >= UPDATE_CHECK_EVERY.as_millis())
+        });
+        if self.updates.is_automatic && is_due && self.can_check_for_update() {
+            self.check_for_update();
+        }
+    }
+
+    pub fn check_for_update(&mut self) {
+        let now: UnixMillis = SystemTime::now().into();
+        self.updates.last_check = Some(now);
+        self.save(move |prefs| prefs.set(LAST_UPDATE_CHECK, &now.0));
+        self.ask(Task::CheckForUpdate, |client| {
+            client.check_for_update().map(Reply::LatestRelease)
+        });
+    }
+
+    pub fn toggle_update_checks(&mut self) {
+        let is_automatic = !self.updates.is_automatic;
+        self.updates.is_automatic = is_automatic;
+        self.save(move |prefs| prefs.set(CHECK_UPDATES, &is_automatic));
+        self.check_when_due();
+    }
+
+    fn note_release(&mut self, found: Found, tx: &mut Tx) {
+        // A release does not go away because a later check fails.
+        if matches!(found, Found::Failed(_)) && self.newer_release().is_some() {
+            return;
+        }
+        self.updates.found = found;
+        if self.page() == Some(Page::About) {
+            tx.announce(self.update_status(), LiveRegion::Polite);
+        }
+    }
+
+    pub fn update_status(&self) -> String {
+        match &self.updates.found {
+            Found::Newer(version) => format!("Ekorre {version} is available."),
+            _ if self.is_busy(&Task::CheckForUpdate) => "Checking for updates.".to_owned(),
+            _ if !self.can_check_for_update() => {
+                "Connect to check. Ekorre looks for updates only through your proxy.".to_owned()
+            }
+            Found::Unknown => "Not checked since Ekorre started.".to_owned(),
+            Found::Newest => "Ekorre is up to date.".to_owned(),
+            Found::Failed(message) => format!("{} {message}", failed(&Task::CheckForUpdate)),
+        }
+    }
+
+    /// Opens the page of the newer release in the browser. Installing it is up to the user.
+    pub fn open_release(&mut self, tx: &mut Tx) {
+        if let Some(version) = self.newer_release() {
+            let page = format!("{RELEASE_PAGE}{version}");
+            self.visit(&page, tx);
+        }
+    }
+
     // What the user does.
+
+    pub fn visit(&mut self, url: &str, tx: &mut Tx) {
+        if tx.open_url(url).is_err() {
+            self.fail(format!("Could not open browser. Visit {url}"), tx);
+        }
+    }
 
     /// Starts one request of a kind at a time, so two presses cannot race each other.
     fn start(&mut self, task: Task, run: impl FnOnce(&Service)) {
@@ -958,6 +1092,11 @@ fn version(text: &str) -> Vec<u32> {
     numbers.unwrap_or_default()
 }
 
+/// Whether a release is newer than this program. A build from source can be ahead of all of them.
+fn is_newer(release: &str) -> bool {
+    version(release) > version(env!("CARGO_PKG_VERSION"))
+}
+
 /// Whether one state follows from the other within the same connection, as when the exit check
 /// reports the address.
 fn is_same_connection(old: &TunnelState, new: &TunnelState) -> bool {
@@ -1018,6 +1157,7 @@ fn failed(task: &Task) -> &'static str {
         Task::ReadConfig => "The file cannot be used, and nothing was changed.",
         Task::ImportConfig => "The configuration was not replaced.",
         Task::BrowserLink => "The browser link did not run.",
+        Task::CheckForUpdate => "Could not check for updates.",
         Task::Setup(Change::Install) => "Ekorre was not set up.",
         Task::Setup(Change::Authorize) => "This account was not allowed.",
         Task::Setup(Change::Remove) => "The background service was not removed.",
