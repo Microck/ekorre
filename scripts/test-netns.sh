@@ -13,6 +13,11 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [[ "${1:-}" != inside ]]; then
+  report="${1:-}"
+  if [[ -n "$report" ]]; then
+    report=$(realpath -m "$report")
+    [[ ! -e "$report" ]] || { echo "Choose a new report path" >&2; exit 1; }
+  fi
   cd "$root"
   if ! command -v nft >/dev/null; then
     if ! command -v nix >/dev/null; then
@@ -22,8 +27,12 @@ if [[ "${1:-}" != inside ]]; then
     nft_package="$(nix build --no-link --print-out-paths nixpkgs#nftables)"
     PATH="${nft_package}/bin:${PATH}"
   fi
-  cargo build --locked --quiet -p ekorred --bin ekorred --example netns-lab
   output="${CARGO_TARGET_DIR:-${root}/target}/debug"
+  if [[ -z "${EKORRE_DAEMON:-}" ]]; then
+    cargo build --locked --quiet -p ekorred --bin ekorred
+  fi
+  cargo build --locked --quiet -p ekorred --example netns-lab
+  daemon="$(realpath "${EKORRE_DAEMON:-$output/ekorred}")"
 
   # The empty /etc below can hide programs that are on the path through a link in it.
   for tool in ip nft mount sysctl unshare nsenter sleep readlink; do
@@ -36,7 +45,11 @@ if [[ "${1:-}" != inside ]]; then
   trap 'rm -rf "$lab"' EXIT
   # The PID namespace ends every process of the test together with the first one.
   timeout 120 unshare --user --map-root-user --net --mount --pid --fork --mount-proc --kill-child \
-    bash "${BASH_SOURCE[0]}" inside "$lab" "${output}/ekorred" "${output}/examples/netns-lab"
+    bash "${BASH_SOURCE[0]}" inside "$lab" "$daemon" "${output}/examples/netns-lab"
+  test -s "$lab/network-results.json"
+  if [[ -n "$report" ]]; then
+    cp "$lab/network-results.json" "$report"
+  fi
   echo "test-netns: all checks passed"
   exit
 fi

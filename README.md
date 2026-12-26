@@ -12,6 +12,7 @@
     <a href="https://ekorre.micr.dev/">website</a> ·
     <a href="https://ekorre.micr.dev/docs/">docs</a> ·
     <a href="https://github.com/Microck/ekorre/releases/latest">releases</a> ·
+    <a href="https://ekorre.micr.dev/benchmarks/">benchmarks</a> ·
     <a href="CHANGELOG.md">changelog</a>
   </p>
 </div>
@@ -111,6 +112,12 @@ cargo build --workspace
 ```
 
 to test without touching host networking, run `cargo run -p ekorred --example ekorred-dev -- /tmp/ekorre-dev` and set `EKORRE_SOCKET=/tmp/ekorre-dev/ekorred.sock`. `ekorred-dev` dials real upstream proxies while replacing the firewall and TUN with no-ops, so it protects nothing. see the [quickstart](https://ekorre.micr.dev/docs/quickstart/) for full build and local setup steps.
+
+## release checks
+
+a release is only published if its linux build passes a network lab: dns, ipv4, ipv6 and udp routing, a dead proxy, a killed daemon, deleted firewall rules and a deleted tunnel. the [benchmarks page](https://ekorre.micr.dev/benchmarks/) shows the results. it runs on a simulated network, so it doesn't cover windows, macos, separate windows or proxy providers.
+
+run it yourself with `scripts/test-netns.sh`.
 
 ## credits and license
 

@@ -11,6 +11,7 @@ export default function Layout({ children }: LayoutProps<'/'>) {
         { text: 'Documentation', url: docsRoute },
         { text: 'Quickstart', url: `${docsRoute}/quickstart` },
         { text: 'Command line', url: `${docsRoute}/reference/cli` },
+        { text: 'Benchmarks', url: '/benchmarks' },
       ]}
     >
       {children}
