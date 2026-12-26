@@ -791,10 +791,14 @@ fn switch_country() -> El {
     let action = Action::ChooseCountry;
     button_frame("open-countries", action.label(), Kind::Secondary, true)
         .grow(1.0)
-        // As wide as the arrow on the other side, so the name is in the middle.
         .pl(arrow_room)
         .on_press(move |s: &mut State, tx: &mut Tx| s.act(action, tx))
-        .child(button_text(action.label(), Kind::Secondary, true).grow(1.0))
+        // Balance the trailing chevron without moving it or changing the hit area.
+        .child(
+            button_text(action.label(), Kind::Secondary, true)
+                .grow(1.0)
+                .offset(-5.0, 0.0),
+        )
         .child(
             el().size(arrow_room, t.size.control)
                 .center()
