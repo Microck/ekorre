@@ -84,8 +84,8 @@ impl Browser {
             })
     }
 
-    fn command(self, profile: &TempDir, port: u16) -> io::Result<Command> {
-        let mut command = Command::new(self.executable()?);
+    fn command(self, executable: PathBuf, profile: &TempDir, port: u16) -> io::Result<Command> {
+        let mut command = Command::new(executable);
         if self == Self::Firefox {
             fs::write(
                 profile.path().join("user.js"),
@@ -114,7 +114,7 @@ user_pref("media.peerconnection.enabled", false);
                 .args([
                     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
                     "--disable-quic",
-                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
                     "--disable-background-mode",
                     "--no-first-run",
                     "--no-default-browser-check",
@@ -176,7 +176,7 @@ impl Launch {
                     .enable_all()
                     .build()?;
                 (
-                    kind.command(&profile, socket.local_addr()?.port())?,
+                    kind.command(kind.executable()?, &profile, socket.local_addr()?.port())?,
                     Some((profile, socket, runtime)),
                 )
             }
@@ -274,6 +274,29 @@ mod tests {
             username: "ekorre".into(),
             password: Secret::new("test"),
         }
+    }
+
+    #[test]
+    fn chromium_profiles_block_non_proxied_webrtc_udp() {
+        // The similarly named force-webrtc switch left STUN enabled in Chromium 159.
+        let policy = "--webrtc-ip-handling-policy=disable_non_proxied_udp";
+        for browser in [Browser::Chrome, Browser::Edge, Browser::Chromium] {
+            let profile = tempfile::tempdir().unwrap();
+            let command = browser
+                .command(browser.name().into(), &profile, 1080)
+                .unwrap();
+            assert!(command.get_args().any(|arg| arg == policy));
+        }
+    }
+
+    #[test]
+    fn firefox_disables_webrtc_in_the_temporary_profile() {
+        let profile = tempfile::tempdir().unwrap();
+        Browser::Firefox
+            .command("firefox".into(), &profile, 1080)
+            .unwrap();
+        let prefs = fs::read_to_string(profile.path().join("user.js")).unwrap();
+        assert!(prefs.contains(r#"user_pref("media.peerconnection.enabled", false);"#));
     }
 
     #[test]
