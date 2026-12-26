@@ -24,7 +24,10 @@ use crate::{
     status::{
         CAP_WARNING, cap_warning, closed_ports, cost, exit_country, month_usage, refused_ports,
     },
-    theme::{ACCOUNT, ALERT, CHEVRON_UP, GEAR, Look, PROXIES, REFRESH, StatusColors, WIFI, theme},
+    theme::{
+        ACCOUNT, ALERT, CHEVRON_UP, GEAR, Look, PROXIES, REFRESH, SLIDERS, StatusColors, WIFI,
+        theme,
+    },
 };
 
 /// Where the pin points, from the top of the canvas. The panel is below it in every state of a
@@ -710,7 +713,7 @@ fn buttons(s: &State, banner: &Banner) -> Vec<El> {
                                 tx.focus("open-session", tx.by_keys());
                             })
                             .child(
-                                icon(&GEAR, t.size.icon)
+                                icon(&SLIDERS, t.size.icon)
                                     .color(if is_waiting { t.text_disabled } else { t.text })
                                     .a11y_hidden(),
                             );
