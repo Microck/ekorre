@@ -2,6 +2,7 @@
 
 import { cp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import flags from "../assets/flags/flags.json" with { type: "json" };
 import theme from "../assets/theme.json" with { type: "json" };
 import { chromiumManifest, firefoxManifest } from "./manifest.ts";
 import { version } from "./package.json" with { type: "json" };
@@ -17,6 +18,7 @@ const COPIES = [
   ["icons/ekorre-on-small.svg", "icons/ekorre-on-small.svg"],
   ["icons/ekorre-off-small.svg", "icons/ekorre-off-small.svg"],
   ["backgrounds", "map"],
+  ["flags/country-flag-icons-MIT.txt", "flags/country-flag-icons-MIT.txt"],
   ...["schibsted-grotesk", "commit-mono"].flatMap((font) =>
     [`${font}.woff2`, `${font}-OFL.txt`].map((file) => [`fonts/${file}`, `fonts/${file}`] as const),
   ),
@@ -99,6 +101,10 @@ async function build(browser: "chromium" | "firefox", manifest: object): Promise
   for (const [from, to] of COPIES) {
     await cp(join(ASSETS, from), join(out, to), { recursive: true });
   }
+  // A file for each flag, so that the popup reads only the ones in view.
+  await Promise.all(
+    Object.entries(flags).map(([code, svg]) => Bun.write(join(out, `flags/${code}.svg`), svg)),
+  );
   await cp(join(ROOT, "src/ui/popup.html"), join(out, "popup.html"));
   await cp(join(ROOT, "src/ui/options.html"), join(out, "options.html"));
   await cp(join(ROOT, "../LICENSE"), join(out, "LICENSE"));

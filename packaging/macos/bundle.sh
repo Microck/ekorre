@@ -71,6 +71,7 @@ cp "${root}/NOTICE.txt" "${app}/Contents/Resources/NOTICE.txt"
 cp "${root}/README.md" "${app}/Contents/Resources/README.md"
 cp "${root}/assets/fonts/schibsted-grotesk-OFL.txt" "${app}/Contents/Resources/licenses/"
 cp "${root}/assets/fonts/commit-mono-OFL.txt" "${app}/Contents/Resources/licenses/"
+cp "${root}/assets/flags/country-flag-icons-MIT.txt" "${app}/Contents/Resources/licenses/"
 
 # Build Ekorre.icns from the 512 px master PNG.
 iconset="${temp}/Ekorre.iconset"

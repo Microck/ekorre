@@ -542,6 +542,9 @@ try {
   await check("the list of countries can be searched and left with the keyboard", async () => {
     await popup.run("document.getElementById('switch').click()");
     assert.equal(await popup.run("document.activeElement.id"), "search");
+    await until("the flags in view load", () =>
+      popup.run("document.querySelector('.entry .flag')?.naturalWidth > 0"),
+    );
     await popup.shot("popup-countries", 340, 540);
     const press = (key: string): Promise<void> =>
       popup.run(`void document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "${key}", bubbles: true, cancelable: true }))`);

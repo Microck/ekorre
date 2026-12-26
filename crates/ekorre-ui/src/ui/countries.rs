@@ -295,6 +295,7 @@ fn country_rows(
             }
         })
         .child(health.mark())
+        .child(s.flags.view(country))
         .child(
             paragraph(
                 name,
@@ -459,6 +460,7 @@ pub fn picker(s: &State, pick: Pick) -> El {
             .checked(chosen)
             .py(t.space.s2)
             .on_press(move |s: &mut State, tx: &mut Tx| s.pick(pick, country, tx))
+            .children(country.map(|country| s.flags.view(country)))
             .child(
                 paragraph(name, t.strong, t.text)
                     .grow(1.0)

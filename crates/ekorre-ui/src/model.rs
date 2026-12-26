@@ -24,6 +24,7 @@ use rune::{
 use crate::{
     account::AccountForm,
     banner::{Action, Banner, Problem, SIGN_IN_MINUTES, deadline},
+    flags::Flags,
     import::{ImportForm, proxies},
     launch::Browser,
     map::Maps,
@@ -237,6 +238,7 @@ pub struct State {
     /// `Some(false)` on a desktop that shows no tray icons.
     pub tray_shown: Option<bool>,
     pub maps: Maps,
+    pub flags: Flags,
     heads: [Image; 2],
     mask: Image,
     logos: [Image; 2],
@@ -312,7 +314,8 @@ impl State {
             browser: None,
             tray: None,
             tray_shown: None,
-            maps: Maps::new(waker),
+            maps: Maps::new(waker.clone()),
+            flags: Flags::new(waker),
             heads: Logo::ALL.map(|logo| draw(logo.head(), HEAD_SIZE)),
             mask: draw(MASK, HEAD_SIZE),
             browser_icons: Browser::ALL.map(|b| draw(b.art(), 24.0)),

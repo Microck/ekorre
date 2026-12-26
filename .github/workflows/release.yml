@@ -198,7 +198,7 @@ jobs:
           Copy-Item "data\geoip\dbip-country-lite.mmdb" $stage
           Copy-Item "packaging\windows\install-service.ps1" $stage
           Copy-Item "LICENSE", "NOTICE.txt", "README.md" $stage
-          Copy-Item "assets\fonts\schibsted-grotesk-OFL.txt", "assets\fonts\commit-mono-OFL.txt" (Join-Path $stage "licenses")
+          Copy-Item "assets\fonts\schibsted-grotesk-OFL.txt", "assets\fonts\commit-mono-OFL.txt", "assets\flags\country-flag-icons-MIT.txt" (Join-Path $stage "licenses")
           Compress-Archive -Path "$stage\*" -DestinationPath "dist\windows\$prefix-portable.zip" -Force
 
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {

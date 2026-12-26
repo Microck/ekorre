@@ -3,6 +3,12 @@
 All notable changes to Ekorre are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Flags:** Country lists in the app and the browser extension show a flag beside each name.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added

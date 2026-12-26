@@ -55,6 +55,7 @@ install -Dm644 "${root}/NOTICE.txt" "${stage}/NOTICE.txt"
 install -Dm644 "${root}/README.md" "${stage}/README.md"
 install -Dm644 "${root}/assets/fonts/schibsted-grotesk-OFL.txt" "${stage}/licenses/schibsted-grotesk-OFL.txt"
 install -Dm644 "${root}/assets/fonts/commit-mono-OFL.txt" "${stage}/licenses/commit-mono-OFL.txt"
+install -Dm644 "${root}/assets/flags/country-flag-icons-MIT.txt" "${stage}/licenses/country-flag-icons-MIT.txt"
 
 if command -v desktop-file-validate >/dev/null 2>&1; then
   desktop-file-validate "${stage}/share/applications/${app_id}.desktop"
@@ -84,6 +85,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   install -Dm644 "${root}/packaging/README.md" "${deb}/usr/share/doc/ekorre/packaging-README.md"
   install -Dm644 "${root}/assets/fonts/schibsted-grotesk-OFL.txt" "${deb}/usr/share/doc/ekorre/schibsted-grotesk-OFL.txt"
   install -Dm644 "${root}/assets/fonts/commit-mono-OFL.txt" "${deb}/usr/share/doc/ekorre/commit-mono-OFL.txt"
+  install -Dm644 "${root}/assets/flags/country-flag-icons-MIT.txt" "${deb}/usr/share/doc/ekorre/country-flag-icons-MIT.txt"
 
   installed_kb="$(du -sk "$deb" | awk '{print $1}')"
   cat > "${deb}/DEBIAN/control" <<EOF
