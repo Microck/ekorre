@@ -460,6 +460,7 @@ icons! {
     CLOSE = "close";
     EXTERNAL = "external";
     GEAR = "gear";
+    MINIMIZE = "minimize";
     PASTE = "paste";
     PROXIES = "proxies";
     REFRESH = "refresh";
@@ -580,7 +581,7 @@ mod tests {
 
     #[test]
     fn every_interface_icon_is_embedded_and_draws_in_the_colour_of_its_element() {
-        assert_eq!(ICONS.len(), 17);
+        assert_eq!(ICONS.len(), 18);
         for icon in ICONS {
             assert!(icon.view_box().is_some(), "{}", icon.name);
             assert!(icon.body.contains("currentColor"), "{}", icon.name);

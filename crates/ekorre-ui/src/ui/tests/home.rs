@@ -470,3 +470,33 @@ fn the_buttons_of_a_macos_window_cover_nothing() {
     let [x, _, width, _] = element(&window, "open-settings").rect;
     assert!(x + width <= NARROW.0, "the gear ends at {}", x + width);
 }
+
+/// Windows draws no title bar, so without these two the window could not be closed.
+#[test]
+fn the_window_buttons_fit_in_the_smallest_header() {
+    for (name, before) in [("connected", "open-settings"), ("settings", "title")] {
+        let mut window = open(name, NARROW);
+        assert!(
+            window
+                .elements()
+                .iter()
+                .all(|e| e.key.as_deref() != Some("close"))
+        );
+        window.update(|state, _| state.draws_window_buttons = true);
+        window.frame(0.0);
+        let edges = [before, "minimize", "close"].map(|key| {
+            let [x, _, width, _] = element(&window, key).rect;
+            (x, x + width)
+        });
+        assert!(
+            edges[0].1 <= edges[1].0 && edges[1].1 <= edges[2].0,
+            "{edges:?}"
+        );
+        assert!(edges[2].1 <= NARROW.0, "{edges:?}");
+        let [x, _, width, _] = element(&window, "minimize").rect;
+        assert!(
+            width >= theme().size.control,
+            "minimize at {x} is {width} wide"
+        );
+    }
+}

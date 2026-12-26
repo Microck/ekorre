@@ -6,7 +6,7 @@ Installs or removes the Ekorre service. Needs an elevated PowerShell.
 Expects ekorred.exe, wintun.dll and dbip-country-lite.mmdb in the folder of -Program.
 
 .PARAMETER Program
-Path of ekorred.exe.
+Path of ekorred.exe. The default is the one beside this script.
 
 .PARAMETER UserSid
 Who may control Ekorre. The default is the person who runs this script. An installer that elevates
@@ -17,7 +17,7 @@ Stops the service and removes its rules, routes and settings. Keeps the configur
 #>
 [CmdletBinding()]
 param(
-    [string] $Program = (Join-Path $PSScriptRoot 'ekorred.exe'),
+    [string] $Program,
     [ValidatePattern('^S-1-[0-9-]+$')]
     [string] $UserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value,
     [switch] $Uninstall
@@ -25,6 +25,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ServiceName = 'Ekorre'
+
+# Not as the default of the parameter: Windows PowerShell leaves $PSScriptRoot empty there when it
+# runs the script with -File, as the installer does.
+if (-not $Program) {
+    $Program = Join-Path $PSScriptRoot 'ekorred.exe'
+}
 
 function Invoke-Checked {
     param([string] $File, [string[]] $Arguments)

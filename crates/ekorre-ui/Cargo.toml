@@ -17,6 +17,10 @@ ekorre-core.workspace = true
 rune = { workspace = true, features = ["native-file-dialog"] }
 serde_json.workspace = true
 
+[build-dependencies]
+# The icon inside ekorre-ui.exe.
+winresource = "0.1.34"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The password prompt of the setup.
 security-framework.workspace = true

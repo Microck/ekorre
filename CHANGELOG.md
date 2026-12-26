@@ -3,6 +3,18 @@
 All notable changes to Ekorre are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-25
+
+### Changed
+
+- **Windows title bar:** The brown header is now the title bar, with its own minimize and close buttons. Drag it to move the window.
+
+### Fixed
+
+- **Windows installer:** `Setup.exe` now installs the background service. Before, that step failed without a message, and the window could only say that the service is not running. If it fails now, the installer says so.
+- **Windows uninstaller:** It keeps the files when it cannot remove the service, because Ekorre needs them to lift a block.
+- **Windows icon:** Ekorre shows its squirrel in the taskbar, Alt+Tab, and the Start menu.
+
 ## [0.1.1] - 2026-12-25
 
 ### Added

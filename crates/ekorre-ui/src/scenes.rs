@@ -33,6 +33,15 @@ pub const SCENES: &[Scene] = &[
     ("unexpected-reply", |s| {
         s.daemon = Daemon::Offline(Problem::UnexpectedReply)
     }),
+    // The header of Windows, on the main view and on a page.
+    ("windows", |s| {
+        scene(s, "connected");
+        s.draws_window_buttons = true;
+    }),
+    ("windows-settings", |s| {
+        scene(s, "settings");
+        s.draws_window_buttons = true;
+    }),
     // The macOS app adds its own service.
     ("move-first", |s| {
         offline_mac(s, Problem::NotRunning, false);

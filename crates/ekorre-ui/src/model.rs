@@ -138,6 +138,8 @@ pub struct State {
     pub service: Service,
     pub daemon: Daemon,
     pub setup: Setup,
+    /// Whether the header has the buttons that minimize and close the window.
+    pub draws_window_buttons: bool,
     /// The open pages above the main view, the current one last.
     pub pages: Vec<Page>,
     pub notice: Option<Notice>,
@@ -188,6 +190,7 @@ impl State {
             service,
             daemon: Daemon::Starting,
             setup: Setup::Elsewhere,
+            draws_window_buttons: false,
             pages: Vec::new(),
             notice: None,
             confirm: None,
