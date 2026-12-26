@@ -4,6 +4,26 @@ use super::*;
 use crate::tray;
 
 #[test]
+fn picking_an_app_country_leaves_the_device_disconnected() {
+    let mut window = open("disconnected", NORMAL);
+    let device = window.state.chosen;
+    window.click("open-settings");
+    window.click("open-scope");
+    window.click("open-pick");
+    window.click("pick-SE");
+    assert_eq!(window.state.page(), Some(Page::Scope));
+    assert_eq!(window.state.launch_country, Some(country("SE")));
+    assert_eq!(window.state.chosen, device);
+    assert!(window.state.busy.is_empty());
+    window.click("chromium");
+    assert!(!window.state.is_busy(&Task::Launch));
+    window.click("launch-browser");
+    assert!(window.state.is_busy(&Task::Launch));
+    assert!(!window.state.is_busy(&Task::Connect));
+    assert!(open("connected", NORMAL).find("open-scope").is_none());
+}
+
+#[test]
 fn the_buttons_of_the_main_view_stay_inside_the_smallest_window() {
     for (name, _) in SCENES {
         let window = open(name, NARROW);
@@ -40,24 +60,20 @@ fn the_buttons_of_the_main_view_stay_inside_the_smallest_window() {
 #[test]
 fn what_is_not_safe_is_in_view_without_opening_or_scrolling_anything() {
     for (name, sentence) in [
-        ("system-proxy", "nothing is blocked if it fails."),
-        (
-            "disconnected",
-            "Apps go online directly. Websites see your real address.",
-        ),
+        ("system-proxy", "No kill switch."),
         (
             "blocked",
             "The internet is blocked on this device until Ekorre reconnects or you disconnect.",
         ),
-        ("system-proxy-failed", "Other apps go online directly."),
-        ("error", "Websites may see your real address."),
+        ("system-proxy-failed", "Other apps connect directly."),
+        ("error", "Websites may see your public IP address."),
         ("offline", "so protection status is unknown."),
         ("closed", "closed the connection unexpectedly"),
         (
             "system-proxy-connecting",
             "Apps may connect directly until the system proxy is ready.",
         ),
-        ("signing-in", "open without your proxy for"),
+        ("signing-in", "DNS bypass your proxy for"),
     ] {
         let window = open(name, NORMAL);
         assert!(!window.state.details_open, "{name}");
@@ -186,10 +202,9 @@ fn the_main_view_shows_what_the_daemon_reports() {
     for expected in [
         "Connected",
         "Sweden",
-        "Every app on this device goes online through your proxy.",
         "203.0.113.7:8080",
         "198.51.100.24, Sweden",
-        "UDP not carried",
+        "UDP unsupported",
         "2.1 GB of 5.0 GB",
         "120.0 MB this session. Estimates only. Your provider's meter decides billing.",
     ] {
@@ -203,8 +218,8 @@ fn the_main_view_shows_what_the_daemon_reports() {
     assert!(text.contains("Estimated monthly cost: 12.60."), "{text}");
 
     let text = words(&open("system-proxy", NORMAL));
-    assert!(text.contains("Only some apps use your proxy. Others go online directly, and nothing is blocked if it fails."));
-    assert!(!text.contains("Every app on this device goes"));
+    assert!(text.contains("Apps that ignore the system proxy connect directly. No kill switch."));
+    assert!(text.contains("Partly connected"));
 }
 
 #[test]
@@ -292,7 +307,10 @@ fn lines_that_ask_for_a_country_lead_to_any_of_them() {
     assert_eq!(window.state.page(), Some(Page::Countries));
 
     let page = words(&open("proxy-any-country", NORMAL));
-    assert!(page.contains("this proxy works for any of them."), "{page}");
+    assert!(
+        page.contains("Ekorre asks your provider for the country you choose."),
+        "{page}"
+    );
     assert!(page.contains("Check Israel"), "{page}");
 }
 
@@ -628,4 +646,134 @@ fn ip_options_close_on_a_new_session_or_lost_connection() {
     status(&mut window, idle(false));
     assert!(!window.state.ip_menu);
     assert!(window.find("ip-options").is_none());
+}
+
+#[test]
+fn separate_windows_keep_the_launch_controls_in_reach() {
+    for size in [NARROW, NORMAL] {
+        for scene in [
+            "scope",
+            "scope-worst",
+            "scope-all",
+            "scope-many",
+            "scope-error",
+        ] {
+            let mut w = open(scene, size);
+            if scene == "scope-all" {
+                wait_for_map(&mut w);
+                let [x, y, width, height] = element(&w, "window-pin").rect;
+                assert_eq!(x + width / 2., size.0 / 2.);
+                assert!(y + height <= element(&w, "window-panel").rect[1]);
+            }
+            let [x, y, width, height] = element(&w, "launch-browser").rect;
+            assert!(
+                x >= 0. && x + width <= size.0 && y + height <= size.1,
+                "{scene}: {x} {y} {width} {height}"
+            );
+            if !w.state.launches.is_empty() {
+                let [_, top, _, h] = element(&w, "open-routes").rect;
+                assert!(top + h <= element(&w, "open-pick").rect[1], "{scene}");
+            }
+        }
+    }
+}
+
+#[test]
+fn launch_selection_stays_put_until_failure_then_allows_retry() {
+    let mut w = open("scope-busy", NARROW);
+    let initial = w.state.window_browser;
+    w.click("chromium");
+    w.click("open-pick");
+    assert_eq!(w.state.window_browser, initial);
+    assert_eq!(w.state.page(), Some(Page::Scope));
+    apply(
+        &mut w,
+        Update::Reply(Task::Launch, Err("Could not start".into())),
+    );
+    w.click("chromium");
+    assert_ne!(w.state.window_browser, initial);
+    w.click("launch-browser");
+    assert!(w.state.is_busy(&Task::Launch));
+}
+
+#[test]
+fn losing_a_country_does_not_launch_a_different_route() {
+    let mut w = open("scope-worst", NORMAL);
+    let mut inventory = w.state.inventory().unwrap().clone();
+    inventory
+        .countries
+        .retain(|entry| entry.country != w.state.launch_country);
+    apply(&mut w, Update::Inventory(Ok(inventory)));
+    assert_eq!(w.state.window_country(), None);
+    w.click("launch-browser");
+    assert!(!w.state.is_busy(&Task::Launch));
+    apply(&mut w, Update::Inventory(Ok(Inventory::default())));
+    w.click("open-routes");
+    assert_eq!(w.state.page(), Some(Page::Routes));
+}
+
+#[test]
+fn route_list_handles_processes_exiting_on_the_next_page() {
+    let mut w = open("scope-many", NARROW);
+    w.click("open-routes");
+    w.click("next-routes");
+    assert_eq!(w.state.route_offset, 12);
+    w.click("previous-routes");
+    assert_eq!(w.state.route_offset, 0);
+    w.click("next-routes");
+    w.update(|s, _| s.launches.truncate(1));
+    w.frame(0.);
+    assert!(w.find("next-routes").is_none());
+    assert!(
+        w.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Firefox"))
+    );
+    let mut home = open("home-routes", NARROW);
+    assert!(home.find("open-scope").is_some());
+    home.update(|s, _| s.launches.clear());
+    home.frame(0.);
+    assert!(home.find("open-scope").is_none());
+}
+
+#[test]
+fn picking_a_window_requires_explicit_launch_and_discards_late_replies() {
+    let mut w = open("scope-app", NORMAL);
+    // Exercise the reply path without grabbing the developer's desktop.
+    let picking = |w: &mut Window| {
+        w.update(|s, _| {
+            s.executable = None;
+            s.busy.push(Task::PickWindow);
+            s.picking_window = Some(std::sync::Arc::new(()));
+        });
+        w.frame(0.);
+    };
+    picking(&mut w);
+    key(&mut w, Key::Escape);
+    apply(
+        &mut w,
+        Update::Reply(
+            Task::PickWindow,
+            Ok(Reply::PickedWindow(Some("/tmp/unwanted".into()))),
+        ),
+    );
+    assert!(w.state.executable.is_none());
+    picking(&mut w);
+    apply(
+        &mut w,
+        Update::Reply(
+            Task::PickWindow,
+            Ok(Reply::PickedWindow(Some("/usr/bin/chromium".into()))),
+        ),
+    );
+    assert_eq!(w.state.page(), Some(Page::Scope));
+    assert_eq!(
+        w.state.window_browser,
+        Some(crate::launch::Browser::Chromium)
+    );
+    assert!(!w.state.is_busy(&Task::Launch));
+    let mut no_browser = open("scope-no-browser", NORMAL);
+    assert!(no_browser.find("launch-browser").is_none());
+    no_browser.click("other-app");
+    assert_eq!(no_browser.state.page(), Some(Page::OtherApp));
 }

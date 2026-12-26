@@ -201,6 +201,14 @@ describe("the popup", () => {
     expect(isMasked({ kind: "unprotected", reason: "Another extension controls the proxy." })).toBe(false);
   });
 
+  test("warns when private windows bypass the proxy during connection and blocking", () => {
+    for (const situation of [{ kind: "connecting" } as const, blocked]) {
+      const shown = headline({ ...view, choice: own, situation, coversPrivateWindows: false });
+      expect(shown.sentences.join(" ")).toMatch(/private windows/i);
+      expect(shown.sentences.join(" ")).not.toContain("No web traffic leaves this browser.");
+    }
+  });
+
   test("shows a block with its reason and both ways out", () => {
     expect(headline({ ...view, choice: own, situation: blocked })).toEqual({
       status: "blocked",
@@ -319,13 +327,16 @@ describe("the popup", () => {
       sentences: ["You picked Sweden, but websites see India."],
       tone: "warning",
     });
-    const { sentences, tone } = headline({
+    const { title, status, sentences, tone } = headline({
       ...connected,
       isLoginRejected: true,
       coversPrivateWindows: false,
     });
-    expect(sentences).toHaveLength(3);
-    expect(sentences[1]).toBe("The proxy rejected the username or password.");
+    expect(title).toBe("Login failed");
+    expect(status).toBe("blocked");
+    expect(sentences).toHaveLength(2);
+    expect(sentences[0]).toBe("The proxy rejected your username or password. Check your login in settings.");
+    expect(sentences[1]).toContain("Private windows connect directly.");
     expect(tone).toBe("warning");
   });
 

@@ -70,7 +70,7 @@ fn removing_the_service_asks_first_and_ends_where_it_began() {
     scroll_and_click(&mut window, "remove-service");
     window.frame(0.0);
     let text = words(&window);
-    assert!(text.contains("apps go online directly") && text.contains("passwords stay"));
+    assert!(text.contains("apps will connect directly") && text.contains("passwords stay"));
     window.click("confirm-no");
     assert!(!window.state.is_setting_up());
 

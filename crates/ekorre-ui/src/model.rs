@@ -11,9 +11,10 @@ use std::{
 };
 
 use ekorre_core::{
-    ConfigExport, CountryCode, ImportOutcome, Settings, SourceId, SourceView, TunnelState,
-    UnixMillis,
+    CheckUrlError, ConfigError, ConfigExport, CountryCode, ImportOutcome, Settings, SourceId,
+    SourceView, TunnelState, UnixMillis,
     ipc::{Client, ClientError, Event},
+    sentence,
 };
 use rune::{
     Image, ImageCache, LiveRegion, TextEdit, Tx, Waker,
@@ -24,6 +25,7 @@ use crate::{
     account::AccountForm,
     banner::{Action, Banner, Problem, SIGN_IN_MINUTES, deadline},
     import::{ImportForm, proxies},
+    launch::Browser,
     map::Maps,
     service::{BrowserCommand, Inventory, Reply, Service, Snapshot, Task, Update, spawn},
     setup::{Change, Outcome, Setup},
@@ -73,6 +75,9 @@ pub enum Page {
     Browser,
     Configuration,
     Service,
+    Scope,
+    Routes,
+    OtherApp,
     About,
 }
 
@@ -86,6 +91,7 @@ pub enum CountryList {
 /// What a choice in the country picker applies to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
+    Scope,
     /// The country of one static proxy.
     Proxy(SourceId),
     /// The country of every proxy in the pasted list.
@@ -179,6 +185,14 @@ pub enum Travel {
 }
 
 pub struct State {
+    pub browsers: Vec<Browser>,
+    pub can_pick_window: bool,
+    pub window_browser: Option<Browser>,
+    pub route_offset: usize,
+    pub launch_country: Option<CountryCode>,
+    pub executable: Option<PathBuf>,
+    pub picking_window: Option<Arc<()>>,
+    pub launches: Vec<(uuid::Uuid, CountryCode, String)>,
     pub service: Service,
     pub daemon: Daemon,
     pub setup: Setup,
@@ -226,6 +240,7 @@ pub struct State {
     heads: [Image; 2],
     mask: Image,
     logos: [Image; 2],
+    pub browser_icons: [Image; 4],
     /// What happens to a scene that moves, and when.
     #[cfg(any(test, debug_assertions))]
     pub story: crate::scenes::Story,
@@ -260,6 +275,14 @@ impl State {
             ip_menu: false,
             opened: BTreeSet::new(),
             chosen: None,
+            browsers: Vec::new(),
+            can_pick_window: false,
+            window_browser: None,
+            route_offset: 0,
+            launch_country: None,
+            executable: None,
+            picking_window: None,
+            launches: Vec::new(),
             recent,
             price,
             updates: Updates {
@@ -292,6 +315,7 @@ impl State {
             maps: Maps::new(waker),
             heads: Logo::ALL.map(|logo| draw(logo.head(), HEAD_SIZE)),
             mask: draw(MASK, HEAD_SIZE),
+            browser_icons: Browser::ALL.map(|b| draw(b.art(), 24.0)),
             logos: Logo::ALL.map(|logo| draw(logo.svg(), LOGO_SIZE)),
             #[cfg(any(test, debug_assertions))]
             story: &[],
@@ -339,7 +363,25 @@ impl State {
                     banner
                 }
             }
-            Daemon::Online(snapshot) => Banner::online(&snapshot.status, self.target(), self.now),
+            Daemon::Online(snapshot) => {
+                let mut banner = Banner::online(&snapshot.status, self.target(), self.now);
+                if !self.launches.is_empty()
+                    && matches!(
+                        snapshot.status.state,
+                        TunnelState::Disconnected {
+                            blocking: false,
+                            resume: None
+                        }
+                    )
+                {
+                    banner.lines = vec![
+                        "Only separate windows use your proxy. Other apps connect directly, and \
+                         websites may see your public IP address."
+                            .to_owned(),
+                    ];
+                }
+                banner
+            }
         }
     }
 
@@ -381,8 +423,17 @@ impl State {
     /// Asks for the map that belongs to what the main view shows. Returns true when the map on
     /// screen changed.
     pub fn draw_map(&mut self) -> bool {
+        if self.page() == Some(Page::Scope) {
+            return self.maps.show(self.window_country(), Look::Disconnected);
+        }
         let Banner { place, look, .. } = self.banner();
         self.maps.show(place, look)
+    }
+
+    pub fn window_country(&self) -> Option<CountryCode> {
+        let countries = &self.inventory()?.countries;
+        self.launch_country
+            .filter(|country| countries.iter().any(|e| e.country == Some(*country)))
     }
 
     pub fn source(&self, id: SourceId) -> Option<&SourceView> {
@@ -417,6 +468,7 @@ impl State {
         let before = self.banner();
         self.now = SystemTime::now().into();
         match update {
+            Update::LaunchFailed(message) => self.fail(message, tx),
             Update::Online(snapshot) => {
                 self.stop_waiting();
                 self.details_open = false;
@@ -426,6 +478,7 @@ impl State {
                 self.note_country();
             }
             Update::Offline(problem) => {
+                self.launches.clear();
                 self.stop_waiting();
                 self.details_open = false;
                 self.ip_menu = false;
@@ -446,6 +499,11 @@ impl State {
             }
             Update::Reply(task, result) => {
                 self.busy.retain(|busy| *busy != task);
+                if task == Task::PickWindow
+                    && (self.picking_window.take().is_none() || self.page() != Some(Page::OtherApp))
+                {
+                    return;
+                }
                 match result {
                     // Most checks start by themselves, so a failure shows only on their page.
                     Err(message) if task == Task::CheckForUpdate => {
@@ -523,14 +581,15 @@ impl State {
                 }
             }
             Event::VpnConflict { name } => snapshot.other_vpn = Some(name),
-            // The link reads the lists again and sends them as `Update::Inventory`. Leases belong
-            // to browsers.
-            Event::InventoryChanged | Event::LeaseEnded { .. } => {}
+            Event::InventoryChanged => {}
+            Event::LeaseEnded { lease } => self.launches.retain(|(id, _, _)| *id != lease),
         }
     }
 
     fn finish(&mut self, task: &Task, reply: Reply, tx: &mut Tx) {
         match (task, reply) {
+            (Task::PickWindow, Reply::PickedWindow(Some(path))) => self.select_program(path, tx),
+            (_, Reply::Launched(id, country, name)) => self.launches.push((id, country, name)),
             (Task::Import, Reply::Imported(rows)) => {
                 let saved = rows
                     .iter()
@@ -617,7 +676,7 @@ impl State {
                 let news = if *change == Change::Remove {
                     self.leave_for(vec![]);
                     self.daemon = Daemon::Offline(Problem::NotRunning);
-                    "The background service is gone. You can move Ekorre to the Trash now."
+                    "Background service removed. You can move Ekorre to the Trash now."
                 } else {
                     if matches!(self.daemon, Daemon::Offline(_)) {
                         self.daemon = Daemon::Starting;
@@ -753,7 +812,7 @@ impl State {
     }
 
     /// Starts one request of a kind at a time, so two presses cannot race each other.
-    fn start(&mut self, task: Task, run: impl FnOnce(&Service)) {
+    pub fn start(&mut self, task: Task, run: impl FnOnce(&Service)) {
         if !self.is_busy(&task) {
             self.busy.push(task);
             run(&self.service);
@@ -879,6 +938,16 @@ impl State {
         match page {
             Page::Settings | Page::Data | Page::ExitCheck => self.load_settings(None),
             Page::Countries => self.opened.clear(),
+            Page::Scope => {
+                self.launch_country = self.launch_country.or_else(|| self.target());
+                if !self
+                    .window_browser
+                    .is_some_and(|b| self.browsers.contains(&b))
+                {
+                    self.window_browser = self.browsers.first().copied();
+                }
+            }
+            Page::Routes => self.route_offset = 0,
             _ => {}
         }
         self.ip_menu = false;
@@ -886,7 +955,60 @@ impl State {
         tx.focus("back", tx.by_keys());
     }
 
+    pub fn select_program(&mut self, path: PathBuf, tx: &mut Tx) {
+        self.executable = None;
+        let stem = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        let kind = match stem.as_str() {
+            "chrome" | "google-chrome" | "google-chrome-stable" => Some(Browser::Chrome),
+            "msedge" | "microsoft-edge" | "microsoft-edge-stable" => Some(Browser::Edge),
+            "chromium" | "chromium-browser" => Some(Browser::Chromium),
+            "firefox" | "firefox-esr" => Some(Browser::Firefox),
+            _ => None,
+        };
+        if let Some(browser) = kind {
+            if self.browsers.contains(&browser) {
+                self.window_browser = Some(browser);
+                self.back(tx);
+                self.tell(
+                    format!(
+                        "Existing windows keep their current connection. Select \"Open {}\" to \
+                         start a separate window.",
+                        browser.name()
+                    ),
+                    tx,
+                );
+            } else {
+                self.fail(
+                    "Ekorre could not find this browser for a separate window. Install it in a \
+                     standard location and restart Ekorre."
+                        .into(),
+                    tx,
+                );
+            }
+        } else if path.is_absolute()
+            && path.to_str().is_some_and(|s| {
+                !s.chars().any(|c| {
+                    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                })
+            })
+        {
+            self.executable = Some(path);
+        } else {
+            self.fail(
+                "That app path contains unsupported characters. Choose another app.".into(),
+                tx,
+            );
+        }
+    }
+
     pub fn back(&mut self, tx: &mut Tx) {
+        if self.picking_window.take().is_some() {
+            return;
+        }
         tx.instant();
         self.travel = (!tx.by_keys()).then_some(Travel::Out);
         self.cue = None;
@@ -913,6 +1035,9 @@ impl State {
             Some(Page::Browser) => "open-browser".to_owned(),
             Some(Page::Configuration) => "open-configuration".to_owned(),
             Some(Page::Service) => "open-service".to_owned(),
+            Some(Page::Scope) => "open-scope".to_owned(),
+            Some(Page::Routes) => "open-routes".to_owned(),
+            Some(Page::OtherApp) => "other-app".to_owned(),
             Some(Page::About) => "open-about".to_owned(),
             None => return,
         };
@@ -950,6 +1075,10 @@ impl State {
     pub fn pick(&mut self, pick: Pick, country: Option<CountryCode>, tx: &mut Tx) {
         tx.instant();
         match (pick, country) {
+            (Pick::Scope, country) => {
+                self.launch_country = country;
+                self.back(tx);
+            }
             (Pick::Proxy(source), country) => {
                 self.tell_daemon(Task::SetCountry, move |client| {
                     client.set_source_country(source, country)
@@ -1122,12 +1251,15 @@ impl State {
             exit_check_url: address.clone(),
             ..Settings::default()
         };
-        if checked.validate().is_err() {
-            self.settings.error = Some((
-                Field::ExitCheck,
-                "The address must start with https://, or the proxy could forge the answer."
-                    .to_owned(),
-            ));
+        if let Err(error) = checked.validate() {
+            let message = match error {
+                ConfigError::BadExitCheckUrl(CheckUrlError::NotHttps) => {
+                    "The URL must start with https://, or the proxy could forge the answer."
+                        .to_owned()
+                }
+                other => sentence(&other.to_string()),
+            };
+            self.settings.error = Some((Field::ExitCheck, message));
             return;
         }
         self.settings.error = None;
@@ -1244,6 +1376,8 @@ fn count_down(state: &mut State, tx: &mut Tx) -> bool {
 /// The outcome first. The reason follows it.
 fn failed(task: &Task) -> &'static str {
     match task {
+        Task::PickWindow => "Could not identify that window.",
+        Task::Launch => "Could not open the app.",
         Task::Connect => "Could not connect.",
         Task::Disconnect => "Could not disconnect.",
         Task::SignIn => "Could not open the network for signing in.",
@@ -1256,7 +1390,7 @@ fn failed(task: &Task) -> &'static str {
         Task::Export => "The configuration was not saved.",
         Task::ReadConfig => "The file cannot be used, and nothing was changed.",
         Task::ImportConfig => "The configuration was not replaced.",
-        Task::BrowserLink => "The browser link did not run.",
+        Task::BrowserLink => "Could not run the browser native host.",
         Task::CheckForUpdate => "Could not check for updates.",
         Task::Setup(Change::Install) => "Ekorre was not set up.",
         Task::Setup(Change::Authorize) => "This account was not allowed.",

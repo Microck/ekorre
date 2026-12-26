@@ -263,26 +263,26 @@ export class Controller {
       isLoginRejected: this.#isLoginRejected,
       coversPrivateWindows: await this.shell.coversPrivateWindows(),
     };
-    await this.shell.showIcon(situation, title(situation, choice));
+    await this.shell.showIcon(situation, title(this.#view));
     this.shell.publish(this.#view);
   }
 }
 
 /** The tooltip of the toolbar button. */
-function title(situation: Situation, choice: Choice | null): string {
+function title({ situation, choice, isLoginRejected }: View): string {
   const place = choice?.country ? countryName(choice.country) : "your proxy";
   switch (situation.kind) {
     case "off":
-      return "Ekorre: disconnected";
+      return "Ekorre: Disconnected";
     case "connecting":
-      return `Ekorre: connecting to ${place}`;
+      return `Ekorre: Connecting to ${place}`;
     case "connected":
-      return `Ekorre: connected to ${place}`;
+      return isLoginRejected ? "Ekorre: Login failed" : `Ekorre: Connected to ${place}`;
     case "desktop":
-      return `Ekorre: using desktop connection to ${situation.seen ? countryName(situation.seen) : place}`;
+      return `Ekorre: Connected via desktop app (${situation.seen ? countryName(situation.seen) : place})`;
     case "blocked":
-      return `Ekorre: traffic blocked. ${situation.reason}`;
+      return `Ekorre: Blocked. ${situation.reason}`;
     case "unprotected":
-      return `Ekorre: not protected. ${situation.reason}`;
+      return `Ekorre: Not protected. ${situation.reason}`;
   }
 }

@@ -61,9 +61,9 @@ pub fn exit_country(exit: &ExitObservation) -> String {
     match (exit.verdict, exit.country) {
         (CountryVerdict::Match, Some(country)) => country.name().to_owned(),
         (CountryVerdict::Disputed, Some(country)) => {
-            format!("looks like {}", country.name())
+            format!("mapped to {}", country.name())
         }
-        (_, Some(country)) => format!("probably {}", country.name()),
+        (_, Some(country)) => format!("{} (detected)", country.name()),
         (_, None) => "country unknown".to_owned(),
     }
 }
@@ -89,13 +89,13 @@ pub enum Outcome {
     Untested,
 }
 
-/// "TCP", "DNS", "UDP not carried". One that works needs only its name.
+/// "TCP", "DNS", "UDP unsupported". One that works needs only its name.
 pub fn capabilities(report: &ProbeReport) -> [(String, Outcome); 3] {
     let describe = |name: &str, check: &Check| match check {
         Check::Works => (name.to_owned(), Outcome::Good),
         Check::Failed {
             failure: UpstreamFailure::UdpUnsupported,
-        } => (format!("{name} not carried"), Outcome::Bad),
+        } => (format!("{name} unsupported"), Outcome::Bad),
         Check::Failed { .. } => (format!("{name} fails"), Outcome::Bad),
         Check::NotTested => (format!("{name} not tested"), Outcome::Untested),
     };
@@ -221,7 +221,7 @@ mod tests {
             [
                 ("TCP".to_owned(), Outcome::Good),
                 ("DNS not tested".to_owned(), Outcome::Untested),
-                ("UDP not carried".to_owned(), Outcome::Bad),
+                ("UDP unsupported".to_owned(), Outcome::Bad),
             ]
         );
         assert_eq!(closed_ports(&report), [993]);

@@ -144,11 +144,11 @@ fn no_pair_of_state_and_protection_claims_more_than_the_protection() {
 
             let is_full = protection == Protection::FullDevice;
             assert_eq!(banner.look == Look::Connected, is_full, "{status:?}");
-            assert_eq!(text.contains("Every app on this device goes"), is_full);
+            assert_eq!(banner.title == "Connected", is_full);
 
             let is_proxy = protection == Protection::ProxyAwareAppsOnly;
             assert_eq!(banner.look == Look::ProxyBypass, is_proxy, "{status:?}");
-            assert_eq!(text.contains("nothing is blocked if it fails"), is_proxy);
+            assert_eq!(text.contains("No kill switch"), is_proxy);
 
             let holds = text.contains("The internet is blocked");
             assert_eq!(
@@ -175,7 +175,20 @@ fn every_banner_has_a_title_whole_sentences_and_a_way_on() {
             let banner = Banner::online(&status, chosen, NOW);
             assert!(!banner.title.is_empty());
             let mut sentences = banner.lines.iter().chain(&banner.countdown).peekable();
-            assert!(sentences.peek().is_some());
+            if matches!(
+                state,
+                TunnelState::Disconnected {
+                    blocking: false,
+                    resume: None
+                } | TunnelState::Connected {
+                    mode: Mode::Tunnel,
+                    ..
+                }
+            ) {
+                assert!(sentences.peek().is_none());
+            } else {
+                assert!(sentences.peek().is_some(), "{state:?}");
+            }
             for line in sentences {
                 assert!(line.ends_with('.'), "{line}");
                 assert!(!line.starts_with(char::is_lowercase), "{line}");
@@ -249,9 +262,7 @@ fn system_proxy_mode_warns_and_never_says_protected() {
     assert_eq!(banner.title, "Partly connected");
     assert_eq!(
         banner.lines,
-        [
-            "Only some apps use your proxy. Others go online directly, and nothing is blocked if it fails."
-        ]
+        ["Apps that ignore the system proxy connect directly. No kill switch."]
     );
     // Not in any other state of this mode either, nor a firewall or a tunnel that it lacks.
     for state in every_state() {
@@ -282,7 +293,7 @@ fn a_failed_system_proxy_does_not_claim_a_block() {
     ));
     assert_eq!(banner.look, Look::Disconnected);
     assert_eq!(banner.title, "The proxy failed");
-    assert!(text(&banner).contains("Other apps go online directly."));
+    assert!(text(&banner).contains("Other apps connect directly."));
     // There is no firewall to open for a login page.
     assert!(!banner.sign_in);
     assert_eq!(banner.disconnect, Some(Second::Beside));
@@ -384,13 +395,10 @@ fn the_retry_counts_down() {
 }
 
 #[test]
-fn disconnected_is_unmasked_and_says_where_traffic_goes() {
+fn disconnected_only_explains_an_active_block() {
     let open = show(idle(false));
     assert_eq!(open.title, "Disconnected");
-    assert_eq!(
-        open.lines,
-        ["Apps go online directly. Websites see your real address."]
-    );
+    assert!(open.lines.is_empty());
     assert_eq!((open.logo, open.tray), (Logo::Off, TrayMark::Off));
     assert_eq!(open.main, Action::Connect(sweden()));
 
@@ -420,7 +428,7 @@ fn signing_in_to_wifi_says_that_traffic_is_direct_and_for_how_long() {
     assert_eq!(banner.title, "Sign in to Wi-Fi");
     assert_eq!(
         banner.countdown.unwrap(),
-        "Web pages open without your proxy for 4 more minutes. Then Ekorre \
+        "Web traffic and DNS bypass your proxy for 4 more minutes. Then Ekorre \
          reconnects to Sweden."
     );
     assert_eq!(banner.main, Action::Reconnect(sweden()));

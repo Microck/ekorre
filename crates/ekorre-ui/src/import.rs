@@ -176,13 +176,14 @@ pub fn describe(row: &ParsedRow) -> (String, String) {
         }
         ParsedOutcome::Ambiguous { .. } => (
             format!("Line {}", row.line),
-            "This line reads in two ways. Which address is the proxy?".to_owned(),
+            "This line is ambiguous. Choose the proxy address:".to_owned(),
         ),
         ParsedOutcome::Invalid {
             reason: ImportError::MissingPort,
         } => (
             format!("Line {}", row.line),
-            "The port is missing. Ask your seller for the number after the address.".to_owned(),
+            "The port is missing. Check your provider's proxy address for the port number."
+                .to_owned(),
         ),
         ParsedOutcome::Invalid { reason } => {
             (format!("Line {}", row.line), sentence(&reason.to_string()))
@@ -254,11 +255,11 @@ mod tests {
             [
                 pair(
                     "Line 4",
-                    "The port is missing. Ask your seller for the number after the address."
+                    "The port is missing. Check your provider's proxy address for the port number."
                 ),
                 pair(
                     "Line 5",
-                    "This line reads in two ways. Which address is the proxy?"
+                    "This line is ambiguous. Choose the proxy address:"
                 ),
                 pair("Line 6", "Use http, https, socks4 or socks5."),
                 pair("203.0.113.7:8080", "HTTP, alice, with a password"),

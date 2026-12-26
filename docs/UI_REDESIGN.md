@@ -411,24 +411,24 @@ The state still comes from `Protection` first, as `Banner::online` does. The lab
 
 | State | Label | Below the country | Actions, top to bottom |
 |---|---|---|---|
-| Connected | CONNECTED | Exit address in `mono`, then "Every app on this device goes online through your proxy." | Switch country with Reconnect, Disconnect |
-| System proxy | PARTLY CONNECTED | Exit address, then "Only some apps use your proxy. Others go online directly, and nothing is blocked if it fails." in `warning.text` | Switch country with Reconnect, Disconnect |
+| Connected | CONNECTED | Exit address in `mono` | Switch country with Reconnect, Disconnect |
+| System proxy | PARTLY CONNECTED | Exit address, then "Apps that ignore the system proxy connect directly. No kill switch." in `warning.text` | Switch country with Reconnect, Disconnect |
 | Connecting (tunnel) | CONNECTING | The stage, then "The internet is blocked until the connection is ready." | Switch country, Cancel |
 | Connecting (system proxy) | CONNECTING | The stage, then "Apps may connect directly until the system proxy is ready." | Switch country, Cancel |
-| Disconnected | DISCONNECTED | "Apps go online directly. Websites see your real address." | Switch country, Connect |
+| Disconnected | DISCONNECTED | None unless separate windows are active. Then explain which apps connect directly. | Switch country, Connect |
 | Disconnected and blocking | DISCONNECTED in `text.primary` | "The internet is blocked on this device until you connect." | Switch country, Connect |
 | Blocked | BLOCKED CONNECTION | "The internet is blocked on this device until Ekorre reconnects or you disconnect.", the reason, the next try | Switch country, then Try again beside Disconnect |
 | Data cap reached | BLOCKED CONNECTION | The same | Switch country, then Change data cap beside Disconnect |
 | Signing in to Wi-Fi | SIGN IN TO WI-FI in `warning.text` | The time left, from `banner.rs` | Reconnect now, Disconnect |
 | System proxy failed | THE PROXY FAILED | The sentences from `banner.rs` | Switch country, then Try again beside Disconnect |
 | Error | NOT PROTECTED in `danger.text-strong` | The sentences from `banner.rs` | Try again beside Disconnect, or Disconnect alone |
-| Disconnecting | DISCONNECTING | "Websites may see your real address." | Disconnect, disabled |
-| No proxies | DISCONNECTED | "Apps go online directly. Websites see your real address. Add a proxy to pick a country." | Add proxies |
+| Disconnecting | DISCONNECTING | Warn about possible public IP exposure. | Disconnect, disabled |
+| No proxies | DISCONNECTED | Explain how to add a proxy. | Add proxies |
 | No service | STATUS UNKNOWN in `text.secondary` | The sentences from `banner.rs` | Try again |
 
 Rules:
 
-- **Safety sentences stay in view.** The missing kill switch, blocked traffic and direct traffic never go into the drawer.
+- **Safety sentences stay in view.** Keep warnings about missing protection, blocked traffic and partial coverage on the main screen. The ordinary disconnected state needs only its label.
 - If the exit check sees another country than the user picked, the map, the pin and the title show the country that websites see. Below the address, `warning.text` says "You picked Israel, but websites see India." If the proxy goes to the gateway of a preset, is not an account, and Ekorre cannot ask for a country through it, "Add account to choose countries" follows as a 32 high text button in `accent.text`. It opens the account form with everything but the password.
 - Before the first check the address line says "Exit address not checked yet", and the title is the country that the user picked.
 - "Sign in to Wi-Fi" is a 32 high text button in `accent.text` with the Wi-Fi icon. It takes the place of the sentence that `advice` adds, and shows when `Action::SignIn` is offered.

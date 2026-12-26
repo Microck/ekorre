@@ -42,7 +42,7 @@ export function browserShell(publish: (view: View) => void): Shell {
       const { value } = await setting.get({});
       return value === policy
         ? null
-        : "Another extension or a policy controls WebRTC, so websites may see your real address.";
+        : "Another extension or a policy controls WebRTC, so websites may see your public IP address.";
     },
     coversPrivateWindows: () => chrome.extension.isAllowedIncognitoAccess(),
     async showIcon(situation, title) {

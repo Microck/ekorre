@@ -16,6 +16,12 @@ ekorre-core.workspace = true
 # The dialogs that pick a configuration file. The feature adds no crate.
 rune = { workspace = true, features = ["native-file-dialog"] }
 serde_json.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+tokio = { version = "1.55", features = ["rt", "net", "io-util", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 # The icon inside ekorre-ui.exe.

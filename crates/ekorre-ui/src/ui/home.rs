@@ -102,10 +102,11 @@ fn top_notice(s: &State, banner: &Banner) -> Option<El> {
 fn update(s: &State) -> El {
     let t = theme();
     let (text, label) = if s.is_setting_up() {
-        ("Enter your password in the window from macOS.", "Updating")
+        ("Enter your password in the macOS prompt.", "Updating")
     } else {
         (
-            "Finish updating Ekorre. Your internet pauses for a few seconds.",
+            "Finish updating Ekorre's background service. Your internet will pause for a few \
+             seconds.",
             "Update",
         )
     };
@@ -150,12 +151,42 @@ fn warnings(online: &Snapshot, banner: &Banner) -> Vec<String> {
 
 fn canvas(s: &State, banner: &Banner) -> El {
     let t = theme();
+    let shown = s.maps.shown();
+    // The map of another country comes a moment later. The pin waits for it, because until then it
+    // would stand on the wrong one.
+    let place = shown.map_or(banner.place, |(country, _)| country);
+    let colors = t
+        .status(banner.look)
+        .filter(|_| banner.place.is_some_and(has_pin));
+    let pin = colors
+        .zip(place)
+        .map(|(colors, place)| pin(s, banner, colors, place));
+    let is_searching = matches!(s.daemon, Daemon::Starting) || s.is_setting_up();
+    let searching = (is_searching && pin.is_none()).then(|| {
+        el().key("search")
+            .absolute_frac(0.5, 0.0)
+            .offset(-t.size.pin / 2.0, DISC_Y - t.size.pin / 2.0)
+            .child(searching(s))
+    });
+    landscape(s, 0.0, PIN_Y)
+        .clip_corners([0.0; 4])
+        .children(
+            super::scope::shortcut(s, Page::Scope, "open-scope")
+                .map(|chip| chip.absolute(12.0, 12.0)),
+        )
+        .children(pin)
+        .children(searching)
+        .child(panel(s, banner))
+}
+
+pub(super) fn landscape(s: &State, fraction: f32, offset: f32) -> El {
+    let t = theme();
     let ocean = t.ocean;
     let shown = s.maps.shown();
     let map = shown.map(|(_, map)| {
         el().key("map")
-            .absolute_frac(0.5, 0.0)
-            .offset(-MAP_SIZE / 2.0, PIN_Y - MAP_SIZE / 2.0)
+            .absolute_frac(0.5, fraction)
+            .offset(-MAP_SIZE / 2.0, offset - MAP_SIZE / 2.0)
             .size(MAP_SIZE, MAP_SIZE)
             .a11y_hidden()
             // The same country in the colour of another state does not fade: that colour is news.
@@ -195,33 +226,13 @@ fn canvas(s: &State, banner: &Banner) -> El {
             ],
         )
         .a11y_hidden();
-    // The map of another country comes a moment later. The pin waits for it, because until then it
-    // would stand on the wrong one.
-    let place = shown.map_or(banner.place, |(country, _)| country);
-    let colors = t
-        .status(banner.look)
-        .filter(|_| banner.place.is_some_and(has_pin));
-    let pin = colors
-        .zip(place)
-        .map(|(colors, place)| pin(s, banner, colors, place));
-    let is_searching = matches!(s.daemon, Daemon::Starting) || s.is_setting_up();
-    let searching = (is_searching && pin.is_none()).then(|| {
-        el().key("search")
-            .absolute_frac(0.5, 0.0)
-            .offset(-t.size.pin / 2.0, DISC_Y - t.size.pin / 2.0)
-            .child(searching(s))
-    });
     el().key("canvas")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .clip_corners([0.0; 4])
         .fill(ocean)
         .children(map)
         .child(vignette)
-        .children(pin)
-        .children(searching)
-        .child(panel(s, banner))
 }
 
 /// The squirrel on its country, in a ring with the colour of the state.
@@ -301,9 +312,9 @@ fn panel(s: &State, banner: &Banner) -> El {
         scroll = scroll.child(
             paragraph(
                 format!(
-                    "For {SIGN_IN_MINUTES} minutes, web traffic and DNS bypass your proxy so you \
-                     can sign in. The network can see sites you open. Ekorre reconnects \
-                     automatically."
+                    "For {SIGN_IN_MINUTES} minutes, web traffic and DNS from any app bypass your \
+                     proxy so you can sign in. The network can see sites and servers your device \
+                     contacts. Ekorre reconnects automatically."
                 ),
                 t.label,
                 t.text,

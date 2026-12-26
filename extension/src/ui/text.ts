@@ -48,11 +48,7 @@ export function headline(view: View): Headline {
         ...base,
         status: "disconnected",
         title: "Disconnected",
-        sentences: [
-          choice
-            ? "This browser goes online directly."
-            : "This browser goes online directly. Import proxies, or start the desktop app.",
-        ],
+        sentences: choice ? [] : ["Import proxies, or start the desktop app."],
         tone: choice ? "quiet" : "strong",
         connect: choice && "Connect",
         disconnect: null,
@@ -62,7 +58,12 @@ export function headline(view: View): Headline {
         ...base,
         status: "connecting",
         title: "Connecting",
-        sentences: ["Traffic stays blocked until the connection is ready."],
+        sentences: [
+          view.coversPrivateWindows
+            ? "Browser traffic stays blocked until the connection is ready."
+            : "Traffic in regular windows stays blocked until the connection is ready.",
+          ...privateWindowGap(view),
+        ],
         disconnect: "Cancel",
       };
     case "connected": {
@@ -70,9 +71,9 @@ export function headline(view: View): Headline {
       return {
         ...base,
         ...addressOf(view),
-        status: "connected",
-        title: "Connected",
-        sentences: ["Only this browser uses the proxy.", ...missing],
+        status: view.isLoginRejected ? "blocked" : "connected",
+        title: view.isLoginRejected ? "Login failed" : "Connected",
+        sentences: view.isLoginRejected ? missing : ["Only this browser uses the proxy.", ...missing],
         tone: missing.length > 0 ? "warning" : "quiet",
       };
     }
@@ -91,14 +92,18 @@ export function headline(view: View): Headline {
         tone: "warning",
       };
     }
-    case "blocked":
+    case "blocked": {
+      const lead = view.coversPrivateWindows
+        ? `No web traffic leaves this browser. ${situation.reason}`
+        : `Regular browser traffic is blocked. ${situation.reason}`;
       return {
         ...base,
         status: "blocked",
         title: "Blocked connection",
-        sentences: [`No web traffic leaves this browser. ${situation.reason}`],
+        sentences: [lead, ...privateWindowGap(view)],
         connect: "Try again",
       };
+    }
     case "unprotected":
       return {
         ...base,
@@ -144,14 +149,20 @@ function addressOf(view: View): Pick<Headline, "address" | "isEndpoint"> {
   };
 }
 
+function privateWindowGap(view: View): Array<string> {
+  return view.coversPrivateWindows
+    ? []
+    : ["Private windows connect directly. Allow Ekorre in private windows in your browser's extension settings."];
+}
+
 /** What the connection does not do, although the word "Connected" suggests it. */
 function gaps(view: View): Array<string> {
   return [
-    ...(view.isLoginRejected ? ["The proxy rejected the username or password."] : []),
+    ...(view.isLoginRejected
+      ? ["The proxy rejected your username or password. Check your login in settings."]
+      : []),
     ...(view.webRtcProblem === null ? [] : [view.webRtcProblem]),
-    ...(view.coversPrivateWindows
-      ? []
-      : ["Private windows go online directly. Allow Ekorre there in your browser's extension settings."]),
+    ...privateWindowGap(view),
   ];
 }
 
@@ -257,7 +268,7 @@ export function describeRow({ line, outcome }: ParsedRow): { proxy: string; note
     case "ambiguous":
       return {
         proxy: `Line ${line} skipped`,
-        note: `This could be ${outcome.readings.join(" or ")}. Write it as http://user:password@host:port.`,
+        note: `This could be ${outcome.readings.join(" or ")}. Write it as scheme://user:password@host:port.`,
       };
     case "invalid":
       return { proxy: `Line ${line} skipped`, note: IMPORT_ERRORS[outcome.reason] };

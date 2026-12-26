@@ -82,7 +82,7 @@ fn another_version_is_named_even_when_its_fields_differ() {
     assert_eq!(error, ConfigError::Version { found: 2 });
     assert_eq!(
         error.to_string(),
-        "the configuration has version 2, and this Ekorre reads only version 1"
+        "configuration version 2 is not supported; this version of Ekorre reads version 1"
     );
     assert_eq!(
         ConfigExport::from_json(&json!({ "config": other }).to_string()),
