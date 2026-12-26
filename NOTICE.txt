@@ -18,12 +18,17 @@ Ekorre itself is licensed under the GNU Affero General Public License v3.0
    File:    assets/fonts/commit-mono.woff2
    License: SIL Open Font License 1.1 (see commit-mono-OFL.txt)
 
-4. Wintun (Windows release bundles only)
+4. Country flags from country-flag-icons 1.6.20
+   Source:  https://github.com/catamphetamine/country-flag-icons
+   File:    assets/flags/flags.json
+   License: MIT (see country-flag-icons-MIT.txt)
+
+5. Wintun (Windows release bundles only)
    Source:  https://www.wintun.net/
    File:    wintun.dll (signed prebuilt binary from WireGuard LLC)
    License: GNU General Public License v2.0 (GPL-2.0)
 
-5. Rust and JavaScript dependencies
+6. Rust and JavaScript dependencies
    Ekorre links `tun2proxy` (MIT) and its transitive dependency `socks5-impl`
    (GPL-3.0-or-later), which is compatible with Ekorre's AGPL-3.0-only license.
    Full dependency versions are pinned in Cargo.lock and extension/bun.lock.

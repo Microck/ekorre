@@ -6,6 +6,7 @@
 
 mod account;
 mod banner;
+mod flags;
 mod import;
 mod launch;
 mod map;
@@ -70,6 +71,7 @@ fn main() {
         };
         let mut state = State::new(Service::detached(), &prefs, Arc::new(move || waker.wake()));
         state.maps.waits = rune::is_headless();
+        state.flags.waits = rune::is_headless();
         state.draws_window_buttons = cfg!(windows);
         // Scenes say themselves what they show, and nothing may ask for a password in a smoke test.
         if !is_smoke_test && !rune::is_headless() {

@@ -144,6 +144,7 @@ function entryRow({ choice, label, note }: PickerEntry, isCurrent: boolean): HTM
     "button",
     { type: "button", className: "row entry" },
     ...(isCurrent ? [icon("check")] : []),
+    ...(choice.country ? [flag(choice.country)] : []),
     make("span", { className: "name" }, label),
     make("span", { className: "note", title: note }, note),
   );
@@ -158,6 +159,12 @@ function entryRow({ choice, label, note }: PickerEntry, isCurrent: boolean): HTM
     }
   });
   return row;
+}
+
+/** Some flags are nearly the same, so the name always stands beside it and `alt` stays empty. */
+function flag(country: CountryCode): HTMLImageElement {
+  // `loading` comes first, or the image starts to load before it is in the page.
+  return make("img", { className: "flag", alt: "", loading: "lazy", src: `flags/${country}.svg` });
 }
 
 function emptyList(isSearch: boolean): HTMLElement {

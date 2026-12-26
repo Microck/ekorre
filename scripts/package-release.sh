@@ -151,6 +151,7 @@ cp "${ROOT}/LICENSE" "${ROOT}/NOTICE.txt" "${ROOT}/README.md" "${stage}/"
 cp "${ROOT}/packaging/README.md" "${stage}/packaging/README.md"
 cp "${ROOT}/assets/fonts/schibsted-grotesk-OFL.txt" "${stage}/licenses/"
 cp "${ROOT}/assets/fonts/commit-mono-OFL.txt" "${stage}/licenses/"
+cp "${ROOT}/assets/flags/country-flag-icons-MIT.txt" "${stage}/licenses/"
 
 archive="$(cd "$OUT_DIR" && pwd)/${name}.tar.gz"
 tar -C "$stage_parent" -czf "$archive" "$name"

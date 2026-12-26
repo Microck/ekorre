@@ -1,6 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import theme from "../../assets/theme.json";
+import { COUNTRIES } from "../src/shared/countries.ts";
 import { CHROMIUM_KEY, FIREFOX_ID } from "../manifest.ts";
 
 const ROOT = join(import.meta.dir, "..");
@@ -44,7 +45,11 @@ test.each(BROWSERS)("every file that the %s manifest and pages name exists", asy
   const linked = [...css.matchAll(/url\("([^"]+)"\)/g)].map(([, name]) => name ?? "");
   expect(linked).toContain("fonts/schibsted-grotesk.woff2");
   const map = ["map/world-map.svg", "map/country-points.json"];
-  for (const name of [...names, ...fonts, ...heads, ...map, ...linked]) {
+  const flags = [
+    "flags/country-flag-icons-MIT.txt",
+    ...COUNTRIES.map((country) => `flags/${country}.svg`),
+  ];
+  for (const name of [...names, ...fonts, ...heads, ...map, ...flags, ...linked]) {
     expect([name, await file(browser, name).exists()]).toEqual([name, true]);
   }
 });

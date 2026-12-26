@@ -464,9 +464,9 @@ Header, search box, then the scrolling list.
 2. **All countries**, by name. This replaces the three groups by verdict, which the health marks now show.
 3. **No country**, one row with the number of proxies. It opens Proxies.
 
-A country row has two parts with a 1 pt gap: the name, which connects, and a 48 wide chevron, which opens the country. An open country lists its proxies in `bg.surface` rows, 28 from the left: health mark, name in `mono`, then type and age of the check in `caption`. A press opens the proxy, because the daemon connects by country and not by proxy. A disputed country starts with "A check saw another country. Address databases can be wrong."
+A country row has two parts with a 1 pt gap: the health mark, a 21 x 14 flag and the name, which connects, and a 48 wide chevron, which opens the country. An open country lists its proxies in `bg.surface` rows, 28 from the left: health mark, name in `mono`, then type and age of the check in `caption`. A press opens the proxy, because the daemon connects by country and not by proxy. A disputed country starts with "A check saw another country. Address databases can be wrong."
 
-The pickers for proxies, accounts and automatic connection use the same search and rows, with a radio or a `check` on the right.
+The pickers for proxies, accounts and automatic connection use the same search and rows, with the flag before the name and a radio or a `check` on the right.
 
 | Case | Text |
 |---|---|
@@ -531,7 +531,7 @@ body 340 x 540, flex column
 | Gaps | Private windows, WebRTC and a refused login stay in view in `warning.text` |
 | Blocked | Mask on, red ring, red country, Try again beside Disconnect |
 | No proxies | World map, no pin, "Import proxies" in primary |
-| Country list | A second view in the same popup: header with Back, search, **Desktop app**, **This browser**, DB-IP credit |
+| Country list | A second view in the same popup: header with Back, search, **Desktop app**, **This browser**, DB-IP credit. The same flags stand before the names |
 
 A press on a country connects at once and returns to the main view, so the radio buttons and the Connect button below the list go away.
 
@@ -647,7 +647,7 @@ The new `theme.json` keeps every key that existed, so both apps still read it. I
 
 | File | Change |
 |---|---|
-| `build.ts` | Copy `fonts/*.woff2`, both licences, `backgrounds/*` as `map/` and the UI icons. Emit `--size-*`, `--elevation-panel`, `--elevation-pin` and `--tracking-*` |
+| `build.ts` | Copy `fonts/*.woff2`, both licences, `backgrounds/*` as `map/`, a file for each flag and the UI icons. Emit `--size-*`, `--elevation-panel`, `--elevation-pin` and `--tracking-*` |
 | `src/ui/popup.html`, `popup.ts`, `ui.css` | Section 8. Keep the IDs that the browser tests read: `title` is the state label, `details` the sentences, `logo` the header squirrel, `search` the search box |
 | `src/ui/text.ts` | "Disconnected" and "Blocked connection" |
 | `test/store.test.ts:99`, `test/browser/chromium.ts:278, 346, 355, 438, 452, 493` | Labels |

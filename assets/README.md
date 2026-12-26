@@ -5,6 +5,7 @@
 | `theme.json` | Color, type, spacing, elevation, and contrast tokens |
 | `icons/` | Squirrel masters, app, tray, browser extension, and UI icons |
 | `fonts/` | Bundled typefaces and SIL OFL 1.1 licenses |
+| `flags/` | One small flag SVG per country, with its MIT license |
 | `backgrounds/` | World map SVG and per-country pin coordinates |
 
 See `docs/UI_REDESIGN.md` for how each screen uses these tokens.
@@ -50,6 +51,10 @@ Each tray state uses a distinct shape in addition to color, so status never reli
 | `blocked` | Masked | Red disc with white bar |
 
 `ekorre-on.svg` and `ekorre-off.svg` share the same `viewBox`, ground line, and scale so the mascot never shifts when toggling states.
+
+## Flags
+
+`flags/flags.json` maps each ISO code that Ekorre knows to a 3:2 SVG. The files come unchanged from [country-flag-icons](https://github.com/catamphetamine/country-flag-icons) 1.6.20, folder `3x2`. To update them, replace the values with the files of a newer npm package. Always show the country name beside a flag, because some flags are nearly the same. Ship `country-flag-icons-MIT.txt` in every distribution.
 
 ## Interface icons
 

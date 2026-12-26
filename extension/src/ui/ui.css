@@ -530,6 +530,16 @@ body:has(.canvas:not([data-status])) #logo,
   color: var(--success-text);
 }
 
+/* The line keeps a white or black flag apart from the row. */
+.flag {
+  flex: none;
+  width: 21px;
+  height: 14px;
+  border-radius: 2px;
+  outline: var(--border-width-default) solid var(--border-highlight);
+  outline-offset: -1px;
+}
+
 /* A long name wraps before the address loses its end, which tells two proxies apart. */
 .entry .note {
   flex: none;

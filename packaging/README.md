@@ -68,4 +68,4 @@ If Ekorre's firewall rules are still loaded when `ekorred` starts (after a crash
 
 ## Required package credits
 
-Every distributed package must display "IP Geolocation by DB-IP" linking to https://db-ip.com, and ship both `assets/fonts/schibsted-grotesk-OFL.txt` and `assets/fonts/commit-mono-OFL.txt` alongside the bundled fonts.
+Every distributed package must display "IP Geolocation by DB-IP" linking to https://db-ip.com, and ship `assets/fonts/schibsted-grotesk-OFL.txt` and `assets/fonts/commit-mono-OFL.txt` alongside the bundled fonts, and `assets/flags/country-flag-icons-MIT.txt` for the flags.

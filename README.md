@@ -121,6 +121,6 @@ run it yourself with `scripts/test-netns.sh`.
 
 ## credits and license
 
-[IP Geolocation by DB-IP](https://db-ip.com), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). tunnel engine by [tun2proxy](https://github.com/tun2proxy/tun2proxy), desktop ui by [Rune](https://github.com/anomalyco/rune). typefaces are [Schibsted Grotesk](https://github.com/schibsted/schibsted-grotesk) ([`schibsted-grotesk-OFL.txt`](assets/fonts/schibsted-grotesk-OFL.txt)) and [Commit Mono](https://github.com/eigilnikolajsen/commit-mono) ([`commit-mono-OFL.txt`](assets/fonts/commit-mono-OFL.txt)) under the SIL Open Font License 1.1.
+[IP Geolocation by DB-IP](https://db-ip.com), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). tunnel engine by [tun2proxy](https://github.com/tun2proxy/tun2proxy), desktop ui by [Rune](https://github.com/anomalyco/rune). typefaces are [Schibsted Grotesk](https://github.com/schibsted/schibsted-grotesk) ([`schibsted-grotesk-OFL.txt`](assets/fonts/schibsted-grotesk-OFL.txt)) and [Commit Mono](https://github.com/eigilnikolajsen/commit-mono) ([`commit-mono-OFL.txt`](assets/fonts/commit-mono-OFL.txt)) under the SIL Open Font License 1.1. flags are from [country-flag-icons](https://github.com/catamphetamine/country-flag-icons) ([MIT](assets/flags/country-flag-icons-MIT.txt)).
 
 copyright (c) 2026 Microck. licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). third-party dependencies retain their own licenses.
