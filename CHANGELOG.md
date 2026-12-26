@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - **Update check:** While connected, Ekorre looks for a newer release once a day, only through your proxy. The tray menu and **Settings**, **About** link to the download. You install it yourself, and you can turn the check off.
+- The squirrel lowers its mask as Ekorre connects, puts it on when the connection is ready and lifts it off when you disconnect. It shakes its head once if the connection is blocked.
+- A light moves around the pin while Ekorre connects. When you switch countries, the map fades in and the pin drops into place. Status text and controls update immediately. Ekorre respects your system’s reduced motion setting.
+
+### Fixed
+
+- Centered the map dot inside its rings and the knobs inside the Settings switches at fractional display scales.
 
 ## [0.1.2] - 2026-12-25
 

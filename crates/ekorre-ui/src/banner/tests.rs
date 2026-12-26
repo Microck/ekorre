@@ -197,21 +197,10 @@ fn the_mask_is_off_whenever_nothing_is_protected() {
                 protection,
             };
             let is_idle = matches!(state, TunnelState::Disconnected { .. });
-            // The one exception: a tunnel that connects. The system proxy has no firewall, so while
-            // it connects nothing at all is covered.
-            let is_tunnel_coming = matches!(
-                state,
-                TunnelState::Connecting {
-                    mode: Mode::Tunnel,
-                    ..
-                }
-            );
-            let is_protected = protection != Protection::None && !is_idle;
-            let mask = if is_protected || is_tunnel_coming {
-                Logo::On
-            } else {
-                Logo::Off
-            };
+            // The mask only hangs above the head until the connection is ready.
+            let is_connecting = matches!(state, TunnelState::Connecting { .. });
+            let is_protected = protection != Protection::None && !is_idle && !is_connecting;
+            let mask = if is_protected { Logo::On } else { Logo::Off };
             let banner = Banner::online(&status, Some(sweden()), NOW);
             assert_eq!(banner.logo, mask, "{status:?}");
         }
@@ -232,7 +221,7 @@ fn the_mask_is_off_whenever_nothing_is_protected() {
     assert_eq!(logo(connected(Mode::Tunnel)), Logo::On);
     assert_eq!(logo(connected(Mode::SystemProxy)), Logo::On);
     for stage in STAGES {
-        assert_eq!(logo(connecting(Mode::Tunnel, stage)), Logo::On);
+        assert_eq!(logo(connecting(Mode::Tunnel, stage)), Logo::Off);
         assert_eq!(logo(connecting(Mode::SystemProxy, stage)), Logo::Off);
     }
 }
@@ -298,11 +287,14 @@ fn a_failed_system_proxy_does_not_claim_a_block() {
 }
 
 #[test]
-fn connecting_is_masked_and_can_be_cancelled() {
-    for (mode, mask) in [(Mode::Tunnel, Logo::On), (Mode::SystemProxy, Logo::Off)] {
+fn connecting_is_not_masked_yet_and_can_be_cancelled() {
+    for mode in [Mode::Tunnel, Mode::SystemProxy] {
         let banner = show(connecting(mode, ConnectStage::CheckingExit));
         assert_eq!(banner.look, Look::Connecting);
-        assert_eq!((banner.logo, banner.tray), (mask, TrayMark::Connecting));
+        assert_eq!(
+            (banner.logo, banner.tray),
+            (Logo::Off, TrayMark::Connecting)
+        );
         assert_eq!(banner.main, Action::Cancel);
         assert_eq!(banner.progress, Some(4));
     }
