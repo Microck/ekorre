@@ -1383,20 +1383,19 @@ The current file gives 110 colours. Pass the result to `rune::Theme::from_json(&
 
 Give a key to every element that has a control inside. Rune counts elements without a key, so a map or a sentence that comes in before them would take the keyboard focus away.
 
-**Icons.** Embed the files below and the 17 outline icons used from `icons/ui/`. Replacing the files and rebuilding swaps the logo.
+**Icons.** Embed the files below and the 19 outline icons used from `icons/ui/`. Replacing the files and rebuilding swaps the logo.
 
 | State | Squirrel | Tray icon |
 |---|---|---|
 | `disconnected`, also when it blocks | mask off | `icons/tray/tray-off.png` |
-| `connecting` in tunnel mode | mask on | `icons/tray/tray-connecting.png` |
-| `connecting` in system-proxy mode | mask off | `icons/tray/tray-connecting.png` |
+| `connecting` | mask off, and hanging above the head on the map | `icons/tray/tray-connecting.png` |
 | `disconnecting` | mask off | `icons/tray/tray-connecting.png` |
 | `connected` | mask on | `icons/tray/tray-on.png` |
 | `blocked` by the firewall | mask on | `icons/tray/tray-blocked.png` |
 | `blocked` in system-proxy mode | mask off | `icons/tray/tray-blocked.png` |
 | `error`, or no service | mask off | `icons/tray/tray-blocked.png`, or `tray-off.png` without the service |
 
-The mask is a safety claim. `banner::logo` takes it off whenever nothing is protected, so it follows `Protection` and not the name of the state. Tunnel-mode connecting is the one exception: the mask is on from the first stage, and the ring around the pin shows that this is not finished. While connecting in system-proxy mode, there is no firewall, so the mask stays off. The header, the pin and the page about Ekorre all read the same banner, so they always agree.
+The mask is a safety claim. `banner::logo` takes it off whenever nothing is protected, so it follows `Protection` and not the name of the state. Connecting also counts as off. The mask hangs above the head on the map then, comes down a step with each stage, and lands on the face when the connection is ready. The tray icon has no room for that and keeps its own picture. The header, the pin and the page about Ekorre all read the same banner, so they always agree.
 
 The header and the pin draw `icons/ekorre-{on,off}-small.svg`, and the page about Ekorre draws `icons/ekorre-{on,off}.svg`. Rune draws them at three times their size, which stays sharp on every common display scale. The tray takes only PNG.
 

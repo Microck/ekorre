@@ -2,6 +2,7 @@
 
 mod countries;
 mod home;
+mod motion;
 mod proxies;
 mod settings;
 mod setup;
@@ -188,20 +189,12 @@ fn the_mask_is_off_in_every_scene_where_nothing_is_protected() {
         let state = open(name, NORMAL).state;
         let protection = state.online().map(|online| online.status.protection);
         let phase = state.online().map(|online| &online.status.state);
-        let is_tunnel_coming = matches!(
+        let is_unfinished = matches!(
             phase,
-            Some(TunnelState::Connecting {
-                mode: Mode::Tunnel,
-                ..
-            })
+            Some(TunnelState::Disconnected { .. } | TunnelState::Connecting { .. })
         );
-        let is_idle = matches!(phase, Some(TunnelState::Disconnected { .. }));
-        let is_bare = matches!(protection, None | Some(Protection::None)) || is_idle;
-        let mask = if is_bare && !is_tunnel_coming {
-            Logo::Off
-        } else {
-            Logo::On
-        };
+        let is_bare = matches!(protection, None | Some(Protection::None)) || is_unfinished;
+        let mask = if is_bare { Logo::Off } else { Logo::On };
         assert_eq!(state.banner().logo, mask, "{name}");
     }
 }

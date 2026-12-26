@@ -25,7 +25,9 @@ Four SVG files generate every raster icon in the project:
 
 The small masters omit the body and fine fur shading (which blur below 32 px) and add a light halo so dark ears stay legible against dark panels. A simpler replacement logo can use the same SVG for both sizes.
 
-`build.sh` requires `rsvg-convert`, ImageMagick 7 (`magick`), and `jq` (and uses `optimo` if installed). It wipes and regenerates `app/`, `tray/`, and `extension/`, so never hand-edit generated PNGs. All output PNGs are 8-bit RGBA. Keep the four filenames unchanged and no application code needs updating.
+`build.sh` requires `rsvg-convert`, ImageMagick 7 (`magick`), and `jq` (and uses `optimo` if installed). It wipes and regenerates `app/`, `tray/`, and `extension/`, so never hand-edit generated PNGs. All output PNGs are 8-bit RGBA. Keep the four filenames unchanged and no application code needs updating, except for the mask below.
+
+`ekorre-mask-small.svg` is the mask of `ekorre-on-small.svg` alone, in the same `viewBox`, so it lies exactly on the mask in that picture. The window lets it hang above the unmasked head and lowers it onto the face. It holds the paths of the mask as they are in the master, from the white face to the beard, over the face path in black with an 8 unit stroke for the outline. `build.sh` does not make it: after a change to `ekorre-on-small.svg`, copy the paths again.
 
 ## Generated icons
 
@@ -53,7 +55,7 @@ Each tray state uses a distinct shape in addition to color, so status never reli
 
 `icons/ui/` contains 21 monochrome outline icons drawn on a 20 x 20 grid with a 1.75 stroke and round caps. They use `currentColor` and render cleanly from 14 to 20 px.
 
-`ring-quarter.svg` draws one quarter of the map-pin progress ring on an 80 x 80 grid; rotate by 90 degrees per connection stage.
+`ring-quarter.svg` draws one quarter of the map-pin progress ring on an 80 x 80 grid; rotate by 90 degrees per connection stage. `ring-spark.svg` is the short light that runs along the same ring while something is pending.
 
 `build.sh` leaves `icons/ui/` untouched. All UI icons are original to Ekorre and share its license.
 
@@ -96,7 +98,7 @@ Land and ocean fills match `map.land` and `map.ocean` in `theme.json`; update bo
 | `status` | Per-state label, text, pin ring (`indicator`), map fill (`map`), and tray asset |
 | `tray` | Tray badge colors (`build.sh` reads these; rebuild icons after editing) |
 | `typography`, `space`, `radius`, `border-width`, `size` | Type scale and layout geometry |
-| `elevation`, `motion` | Shadows, panel blur, and disclosure transition |
+| `elevation`, `motion` | Shadows, panel blur, and the length and easing of every animation |
 | `contrast` | Verified WCAG 2.2 pairs asserted in tests |
 
 Always pair status colors with explicit text labels. Amber indicates partial or degraded protection.
