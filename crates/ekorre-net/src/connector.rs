@@ -55,7 +55,7 @@ impl Target {
         is_name.then(|| Self::Domain(host.to_owned(), port))
     }
 
-    /// The service of the exit check.
+    /// The web service at `url`.
     pub(crate) fn service(url: &CheckUrl) -> Self {
         Self::named(url.host(), url.port()).expect("a `CheckUrl` takes only host names that fit")
     }

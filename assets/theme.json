@@ -898,7 +898,24 @@
   },
   "motion": {
     "disclosure": "200ms",
-    "easing": "cubic-bezier(0.175, 0.885, 0.32, 1.1)"
+    "easing": "cubic-bezier(0.175, 0.885, 0.32, 1.1)",
+    "ease-out": "cubic-bezier(0.23, 1, 0.32, 1)",
+    "ease-in-out": "cubic-bezier(0.77, 0, 0.175, 1)",
+    "mask-on": "300ms",
+    "mask-off": "240ms",
+    "mask-step": "300ms",
+    "nod": "450ms",
+    "wobble": "320ms",
+    "shake": "360ms",
+    "ripple": "500ms",
+    "map": "250ms",
+    "drop": "300ms",
+    "page": "160ms",
+    "notice": "180ms",
+    "press": "120ms",
+    "bob": "2200ms",
+    "sweep": "1400ms",
+    "waiting-rate": "30"
   },
   "contrast": {
     "standard": "WCAG 2.2, ratios rounded down",

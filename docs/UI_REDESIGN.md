@@ -16,7 +16,7 @@ Sizes are in points on the desktop and CSS pixels in the popup.
 | Panel | A translucent card at the bottom: state, country, address, actions | Mullvad's `ConnectionPanel` |
 | Lit country | The whole country takes the colour of the state | Ekorre only. Its exits are countries, so the country is the honest unit |
 | Squirrel pin | The squirrel stands on the country, with the mask on or off | Ekorre only |
-| Progress ring | Four quarters, one for each `ConnectStage` | Ekorre only. It replaces a spinner that repaints all the time |
+| Progress ring | Four quarters, one for each `ConnectStage` | Ekorre only. A light runs along the quarter in progress |
 
 ### Departures from the brief
 
@@ -103,9 +103,31 @@ All 112 pairs under `contrast` pass WCAG AA. The panel pairs are measured on the
 | `elevation.panel` | 0 8 24 `#00000066` |
 | `elevation.pin` | 0 4 12 `#00000080` |
 | `elevation.panel-backdrop-sigma` | 6 |
-| `motion.disclosure` | 200 ms, `cubic-bezier(0.175, 0.885, 0.32, 1.1)` |
+| `motion.easing` | `cubic-bezier(0.175, 0.885, 0.32, 1.1)`: goes a little too far and comes back. For the drawer, the mask that lands and the pin that drops |
+| `motion.ease-out` | `cubic-bezier(0.23, 1, 0.32, 1)`: for what comes and goes |
+| `motion.ease-in-out` | `cubic-bezier(0.77, 0, 0.175, 1)`: for the mask between two heights |
 
-Only the details drawer moves. State changes, page changes, hover and the map all change at once: a program that reports on protection must not ease from "blocked" to "connected". Reduce Motion turns the drawer off by itself.
+A program that reports on protection must not ease from "blocked" to "connected". So the words, the status colours and the buttons change in the first frame. The squirrel, its mask, the pin and the map move on top of that.
+
+| What | Motion | Token |
+|---|---|---|
+| Mask on | Drops from above with a tilt, goes a little too far and settles. The head nods under it, and one ripple in the status colour leaves the spot | `mask-on` 300 ms, `nod` 450 ms, `ripple` 500 ms |
+| Mask off | Lifts, tilts and fades. The head wobbles once | `mask-off` 240 ms, `wobble` 320 ms |
+| Connecting | The mask hangs above the head and bobs. Each `ConnectStage` lowers it a step. A light runs along the quarter of the ring in progress | `mask-step` 300 ms, `bob` 2200 ms, `sweep` 1400 ms |
+| Blocked | One head shake when the block arrives. None when a new attempt ends in the same block | `shake` 360 ms |
+| Another country | The old map fades out over the new one, and the pin drops onto it. The pin waits for the map, which another thread draws | `map` 250 ms, `drop` 300 ms |
+| Looking for the service, or setting it up | A bare head in the disc looks to both sides, and the light goes round the ring. It starts after 250 ms, so a quick answer shows nothing | `sweep` |
+| Checking a proxy, or waiting for the daemon | The light goes round the ring of the pin, and the refresh icon turns | `sweep` |
+| Page | Slides 16 pt from the side that it is on, and fades in. The old page goes at once. After a key there is no motion | `page` 160 ms |
+| Notice strip | Opens and closes like the drawer | `notice` 180 ms |
+| Press | Buttons shrink to 97%, icon buttons to 92% | `press` 120 ms |
+| Details drawer | Opens and closes | `disclosure` 200 ms |
+
+- A state decides where everything comes to rest, and each part travels there from wherever it is. A change halfway through another turns round without a jump.
+- The mask may rest on the face only when `banner::logo` says so. See section 6.2.
+- What repeats runs only while something is pending, at `motion.waiting-rate` (30) frames a second. An idle window draws nothing.
+- Reduce Motion leaves the end states and at most a short fade.
+- The root has `instant_changes`. A part that moves lifts that for itself with `animated_changes`.
 
 ## 4. Rune at the pinned revision
 
@@ -136,7 +158,11 @@ Only the details drawer moves. State changes, page changes, hover and the map al
 | `fonts` replaces the built-in Inter | Drop `", Inter"` from the family list in `main.rs`. The theme's list goes on with `system-ui` for other scripts |
 | Commit Mono's family name is `CommitMono` | Without a space |
 | A scrolling or clipped parent cuts focus rings | Keep the chevron outside the scrolling part. Use an inset ring, `.focus_ring(2.0, -2.0, c)`, in groups |
+| A large picture takes a few frames to reach the graphics card, and nothing is drawn until then | Keep the old map above the new one for 60 ms, then fade it out. The CPU painter does not show this, and it does not turn pictures either |
 | Images decode on another thread | Draw the old map until `Image::is_ready()` is true. A map took about 0.4 s in a debug build |
+| A change that no input in the window caused does not animate | Call `tx.animated()` for it, as `State::apply` does |
+| Boxes beside each other round to the pixels on their own, so circles of 11 and 16 pt on one centre line are not concentric at every scale | Put one in the other with `.center()`. Rune then keeps the gaps on both sides equal |
+| A border takes no room, so `.absolute(3.0, 3.0)` counts from the outer edge | Add the border yourself |
 | Rune does not scale text with the system | `Cx::system_text_scale()` reports the factor. Multiply the sizes if large text is to work |
 
 `App::srgb_blend` is on by default, so translucent colours match the popup.
@@ -260,12 +286,11 @@ let chevron = el().key("details").role("button").label("Connection details")
 
 ### 4.8 Pin
 
-All parts sit on the same centre line. `at(size, y)` is a circle on that line:
+All parts are in one box on the centre line, so they move and round to the pixels as one. Circles with one centre are inside each other, which keeps them concentric at every display scale:
 
 ```rust
-let at = |size: f32, y: f32| {
-    el().absolute_frac(0.5, 0.0).offset(-size / 2.0, y - size / 2.0).size(size, size).radius(size / 2.0)
-};
+let circle = |size: f32, fill: Color| el().size(size, size).center().radius(size / 2.0).fill(fill);
+let spot = circle(56.0, halo).child(circle(20.0, t.sunken).child(circle(16.0, t.text).child(circle(11.0, ring))));
 ```
 
 | Order | Part | Size | Centre y | Fill |
@@ -277,20 +302,24 @@ let at = |size: f32, y: f32| {
 | 5 | Tail | 16, radius 3, `.rotate(PI / 4.0)` | 106 | `bg.sunken` |
 | 6 | Disc | 64 | 74 | `bg.sunken`, with `elevation.pin` |
 | 7 | Ring, inside the disc at 2, 2 | 60, border 2.5 | 74 | `indicator` |
-| 8 | Squirrel head | 42 | 74 | `ekorre-on-small.svg` or `ekorre-off-small.svg` |
+| 8 | Squirrel head | 42 | 74, and 0.6 to the right, because the drawing is left of the middle of its square | `ekorre-off-small.svg` with `ekorre-mask-small.svg` above it, or `ekorre-on-small.svg` once the mask has landed |
 
-While connecting, four quarters replace the ring. Quarters that are done take `indicator` and the others `border.default`:
+While connecting, four quarters replace the ring. Quarters that are done take `indicator`, the one in progress takes it at 40% and the others `border.default`. `ring-spark.svg` is the light that runs along the one in progress:
 
 ```rust
 for quarter in 0..4 {
-    let color = if quarter < done { ring } else { t.border };
+    let color = match quarter.cmp(&(stage - 1)) {
+        Ordering::Less => ring,
+        Ordering::Equal => ring.alpha(0.4),
+        Ordering::Greater => t.track,
+    };
     disc = disc.child(
         icon(&RING_QUARTER, 64.0).absolute(0.0, 0.0).icon_rotation(quarter as f32 * FRAC_PI_2).color(color),
     );
 }
 ```
 
-`done` is 1 for `Blocking`, 2 for `ResolvingGateway`, 3 for `StartingTunnel` and 4 for `CheckingExit`.
+`stage` is 1 for `Blocking`, 2 for `ResolvingGateway`, 3 for `StartingTunnel` and 4 for `CheckingExit`.
 
 ## 5. Shared parts
 
@@ -355,7 +384,7 @@ At least 40 high, padding 16, radius 8, centred `button` text.
 | State | Look |
 |---|---|
 | Hover | The `-hover` fill, at once |
-| Pressed | The `-active` fill, at once. No scaling |
+| Pressed | The `-active` fill. Buttons shrink to 97% and icon buttons to 92% in 120 ms |
 | Focus | 2 pt `border.focus`, 2 pt outside. Inset in rows, groups and both halves of the split button |
 | Disabled | `bg.surface` with `text.disabled` |
 | Waiting for the daemon | The buttons are disabled, and the label stays |
@@ -408,7 +437,7 @@ Rules:
 
 ### 6.2 Mask
 
-The squirrel wears the mask when `protection` is not `None` and the state is not `Disconnected`, and during `Connecting` in `Mode::Tunnel`. In `Mode::SystemProxy` while connecting, there is no firewall, so the mask stays off. The header and the pin always agree.
+The squirrel wears the mask when `protection` is not `None` and the state is neither `Disconnected` nor `Connecting`. While connecting, the mask hangs above the head on the map, high enough to leave both eyes free, and lands on the face with `Connected`. The head in the header has no room for that and stays bare until then. The two always agree on whether the mask is worn.
 
 This logic lives in `banner::logo`.
 
@@ -477,7 +506,7 @@ Sections in this order: Provider (radio rows, with "Another provider" last), Log
 | Network | Block when disconnected, Allow the local network: switches |
 | No heading | Data, Exit check, Browser extension, Configuration file, About: rows that open a page |
 
-The last group moves the forms off the main list, as Mullvad does. Each page keeps the controls and words it has now. About also holds the limits and the DB-IP credit. "Data" shows this month's use as its value.
+The last group moves the forms off the main list, as Mullvad does. Each page keeps the controls and words it has now. About also holds the update check, the limits and the DB-IP credit. "Data" shows this month's use as its value.
 
 The address ranges for the local network move to a second paragraph inside the same row.
 

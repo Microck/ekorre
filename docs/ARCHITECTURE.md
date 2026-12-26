@@ -699,6 +699,8 @@ pub enum Request {
     /// The lease ends with `CloseLease` or when this connection closes.
     OpenLease { country: CountryCode },
     CloseLease { lease: Uuid },
+    /// Asks GitHub for the newest release, through the proxy of the tunnel. Refused unless connected.
+    CheckForUpdate,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -717,6 +719,8 @@ pub enum Response {
     Settings { settings: Settings },
     Config { document: ConfigExport },
     Lease { lease: Lease },
+    /// Three numbers, such as "0.1.2". It can be the version that is installed.
+    LatestRelease { version: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1349,7 +1353,7 @@ Keep the native port open while a lease is in use. Closing it ends the lease. A 
 
 **Tooling.** Lint with `oxlint` and `@cloudflare/oxlint-config`, with `eslint/complexity` on. Type-check with `tsc --noEmit`.
 
-## 9. Exit check and GeoIP
+## 9. Exit check, GeoIP and update check
 
 **Exit check.** Request `exit_check_url` through the proxy and read the `ip=` line, or the whole body when it is a bare address (`parse_exit_ip` in core). Look the address up in the local database and ignore any country the service reports. The check needs only port 443. The service sees the exit IP and nothing about the user. Settings name it and let the user change it.
 
@@ -1363,6 +1367,16 @@ Keep the native port open while a lease is in use. Closing it ends the lease. A 
 | Credit, in the About screen, the popup, the README and the package | "IP Geolocation by DB-IP", linked to `https://db-ip.com` |
 
 DB-IP publishes a new file each month. Update the month and hash together in a release.
+
+**Update check.** `check_for_update` asks `https://github.com/Microck/ekorre/releases/latest` and reads the version from the redirect to the newest release. It follows no redirect, downloads no file and installs nothing.
+
+- The daemon makes the request with `Connector::latest_release`, through the proxy that carries the tunnel. The proxy looks up `github.com`, so no DNS query leaves the device. The window never makes the request itself, because in system-proxy mode it could go out directly.
+- The daemon refuses while its route is empty, which is every state but `Connected`. When the route changes, a running check ends. The check adds no firewall rule and no way to a proxy.
+- Only `Microck/ekorre/releases/tag/v` and three numbers count as an answer. The window puts the version into a link.
+- The bytes count toward the data cap, like all traffic through a `Connector`. GitHub answers with about 6 KB.
+- GitHub sees the exit address and that someone there asks about Ekorre. The request names no version and no program.
+
+The window decides when to ask: at most once in 24 hours, counted from the start of the last check, even if it failed. It keeps the newest version that it heard of, so a restart does not hide it. `check_updates`, `last_update_check` and `latest_release` are preferences of the window and not `Settings`, because the daemon never checks by itself.
 
 ## 10. `ekorre-ui`
 
@@ -1408,20 +1422,19 @@ The current file gives 110 colours. Pass the result to `rune::Theme::from_json(&
 
 Give a key to every element that has a control inside. Rune counts elements without a key, so a map or a sentence that comes in before them would take the keyboard focus away.
 
-**Icons.** Embed the files below and the 17 outline icons used from `icons/ui/`. Replacing the files and rebuilding swaps the logo.
+**Icons.** Embed the files below and the 19 outline icons used from `icons/ui/`. Replacing the files and rebuilding swaps the logo.
 
 | State | Squirrel | Tray icon |
 |---|---|---|
 | `disconnected`, also when it blocks | mask off | `icons/tray/tray-off.png` |
-| `connecting` in tunnel mode | mask on | `icons/tray/tray-connecting.png` |
-| `connecting` in system-proxy mode | mask off | `icons/tray/tray-connecting.png` |
+| `connecting` | mask off, and hanging above the head on the map | `icons/tray/tray-connecting.png` |
 | `disconnecting` | mask off | `icons/tray/tray-connecting.png` |
 | `connected` | mask on | `icons/tray/tray-on.png` |
 | `blocked` by the firewall | mask on | `icons/tray/tray-blocked.png` |
 | `blocked` in system-proxy mode | mask off | `icons/tray/tray-blocked.png` |
 | `error`, or no service | mask off | `icons/tray/tray-blocked.png`, or `tray-off.png` without the service |
 
-The mask is a safety claim. `banner::logo` takes it off whenever nothing is protected, so it follows `Protection` and not the name of the state. Tunnel-mode connecting is the one exception: the mask is on from the first stage, and the ring around the pin shows that this is not finished. While connecting in system-proxy mode, there is no firewall, so the mask stays off. The header, the pin and the page about Ekorre all read the same banner, so they always agree.
+The mask is a safety claim. `banner::logo` takes it off whenever nothing is protected, so it follows `Protection` and not the name of the state. Connecting also counts as off. The mask hangs above the head on the map then, comes down a step with each stage, and lands on the face when the connection is ready. The tray icon has no room for that and keeps its own picture. The header, the pin and the page about Ekorre all read the same banner, so they always agree.
 
 The header and the pin draw `icons/ekorre-{on,off}-small.svg`, and the page about Ekorre draws `icons/ekorre-{on,off}.svg`. Rune draws them at three times their size, which stays sharp on every common display scale. The tray takes only PNG.
 
@@ -1432,6 +1445,8 @@ In system-proxy mode use `status.proxy-bypass` and never the word "protected". T
 **Lists.** When the daemon refuses to give the proxies or countries, show its reason in their place. An empty list means that nothing is set up, and must never stand for an error.
 
 **Settings.** The settings have a control for every field of `Settings`. The switches are on the first page, and the data cap, the exit check, the browser link, the configuration file and the page about Ekorre are one page further. `auto_connect` is a switch that starts with the country that "Connect" would use, and a row below it that opens the country picker. A switch moves only when the daemon reports `settings_changed`. The browser link runs the `ekorre-nmh` beside the program and shows its stdout.
+
+**Updates.** The page about Ekorre has the switch for the daily check, the result and "Check now". For a newer release it has "Download", which opens the release page in the browser. The row that leads there and the tray menu name the version too. The strip of the main view stays free for warnings about the connection, and a failed check shows only on the page about Ekorre.
 
 **Fallback.** No compile blocker was found, so there is no fallback code. Replace Rune with Slint 1.19.1 if one of these fails before release: a signed install on all three systems, tray open and quit on Windows, macOS, GNOME and KDE, keyboard and screen-reader use, or mixed-DPI windows. Only `crates/ekorre-ui` would change.
 

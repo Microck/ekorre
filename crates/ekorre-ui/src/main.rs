@@ -102,7 +102,7 @@ fn spec() -> AppSpec<State> {
     AppSpec {
         min_size: Some(SMALLEST_WINDOW),
         #[cfg(any(test, debug_assertions))]
-        scenes: scenes::SCENES,
+        scenes: scenes::all(),
         // The bundled fonts come first in both lists. The rest is for scripts that they lack.
         fonts: FONTS,
         families: (&theme().sans, &theme().monospace),

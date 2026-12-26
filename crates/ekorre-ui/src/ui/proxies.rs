@@ -197,6 +197,7 @@ pub fn detail(s: &State, id: SourceId) -> El {
     children.push(
         check.child(
             button("check", &label, Kind::Secondary, !is_checking)
+                .children(super::checking(is_checking))
                 .mt(t.space.s1)
                 .on_press(move |s: &mut State| s.probe(id, country)),
         ),

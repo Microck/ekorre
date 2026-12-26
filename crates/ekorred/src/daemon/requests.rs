@@ -18,7 +18,7 @@ use super::{Daemon, Message};
 use crate::{
     leases::{Choice, OpenLease},
     network::{Command, open_way},
-    store::{Store, invalid, no_proxy, no_source, not_found, unreadable},
+    store::{Store, failed, invalid, no_proxy, no_source, not_found, unreadable},
 };
 
 type Reply = Result<Response, IpcError>;
@@ -43,9 +43,10 @@ impl Daemon {
             Request::Hello { .. } | Request::Subscribe => Err(invalid(
                 "This request belongs at the start of a connection.",
             )),
-            // These two take time, and their tasks answer.
+            // These three take time, and their tasks answer.
             Request::OpenLease { country } => return self.open_lease(connection, country, reply),
             Request::Probe { source, country } => return self.probe(source, country, reply),
+            Request::CheckForUpdate => return self.check_for_update(reply),
             Request::CloseLease { lease } => self.close_lease(connection, lease),
             Request::GetStatus => Ok(Response::Status {
                 status: Status::new(self.machine.state().clone()),
@@ -320,6 +321,31 @@ impl Daemon {
             let report = connector.probe(&subject.upstream, request).await;
             drop(way);
             let _ = messages.send(Message::Probed { report, reply });
+        });
+    }
+
+    /// Goes only where the traffic of the tunnel goes. Without a proxy in use there is no check, so
+    /// it can neither show the user's own address nor get around a block.
+    fn check_for_update(&self, reply: oneshot::Sender<Outcome>) {
+        let mut route = self.channels.route.subscribe();
+        let Some(via) = route.borrow_and_update().clone() else {
+            let error = invalid("Ekorre looks for updates only while it is connected.");
+            return drop(reply.send(Outcome::Error(error)));
+        };
+        let connector = self.connector.clone();
+        tokio::spawn(async move {
+            let latest = tokio::select! {
+                // The proxy is no longer in use, so the check ends with the connection.
+                _ = route.changed() => Err(failed("The connection changed. Try again.")),
+                latest = connector.latest_release(&via) => latest.map_err(|error| {
+                    warn!(%error, "the check for an update failed");
+                    failed("GitHub gave no answer through your proxy.")
+                }),
+            };
+            let _ = reply.send(match latest {
+                Ok(version) => Outcome::Ok(Response::LatestRelease { version }),
+                Err(error) => Outcome::Error(error),
+            });
         });
     }
 

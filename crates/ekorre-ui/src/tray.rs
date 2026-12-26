@@ -12,6 +12,7 @@ use crate::{
 
 pub const OPEN: &str = "open";
 pub const QUIT: &str = "quit";
+const UPDATE: &str = "update";
 const MAIN_ACTION: &str = "main-action";
 const COUNTRY: &str = "country-";
 
@@ -48,8 +49,14 @@ pub fn view(state: &State) -> TrayView {
         });
         menu.push(TrayItem::submenu("Recent countries", recent));
     }
+    menu.push(TrayItem::Separator);
+    if let Some(version) = state.newer_release() {
+        menu.push(TrayItem::action(
+            UPDATE,
+            format!("Download Ekorre {version}"),
+        ));
+    }
     menu.extend([
-        TrayItem::Separator,
         TrayItem::action(OPEN, "Open Ekorre"),
         TrayItem::action(QUIT, quit_label(state)),
     ]);
@@ -85,6 +92,8 @@ impl State {
             if let Some(action) = self.banner().quick {
                 self.act(action, tx);
             }
+        } else if id == UPDATE {
+            self.open_release(tx);
         } else if let Some(country) = id
             .strip_prefix(COUNTRY)
             .and_then(|code| code.parse::<CountryCode>().ok())

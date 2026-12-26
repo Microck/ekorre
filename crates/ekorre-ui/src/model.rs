@@ -1,7 +1,7 @@
 //! The state behind the window, and everything that changes it.
 //!
 //! The daemon owns the truth. This side keeps the last thing it said, the forms that the user is
-//! filling in, and two preferences that only the window needs.
+//! filling in, and the preferences that only the window needs.
 
 use std::{
     collections::BTreeSet,
@@ -28,7 +28,7 @@ use crate::{
     service::{BrowserCommand, Inventory, Reply, Service, Snapshot, Task, Update, spawn},
     setup::{Change, Outcome, Setup},
     status::{format_thousandths, parse_thousandths},
-    theme::Logo,
+    theme::{Logo, Look, MASK},
     tray::TrayLink,
 };
 
@@ -40,9 +40,16 @@ const HEAD_SIZE: f32 = 48.0;
 /// Three times its size stays sharp on every common display scale.
 const LOGO_SCALE: f32 = 3.0;
 
-/// The keys of the two preferences. They stay on this side, because the daemon has no use for them.
+/// The keys of the preferences. They stay on this side, because the daemon has no use for them.
 const RECENT: &str = "recent_countries";
 const PRICE: &str = "price_per_gb_thousandths";
+const CHECK_UPDATES: &str = "check_updates";
+const LAST_UPDATE_CHECK: &str = "last_update_check";
+const LATEST_RELEASE: &str = "latest_release";
+
+/// The page of one release follows, such as "0.1.2".
+const RELEASE_PAGE: &str = "https://github.com/Microck/ekorre/releases/tag/v";
+const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub enum Daemon {
     Starting,
@@ -134,6 +141,42 @@ pub enum Field {
     ExitCheck,
 }
 
+/// What is known about newer releases. Ekorre only tells the user, who downloads and installs one.
+pub struct Updates {
+    /// Whether to look once a day.
+    pub is_automatic: bool,
+    /// When the last check began, so that failures do not repeat all day either.
+    last_check: Option<UnixMillis>,
+    pub found: Found,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// No newer release is known, and no check has ended since the program started.
+    Unknown,
+    Newest,
+    /// The version of a newer release.
+    Newer(String),
+    /// Why the last check failed.
+    Failed(String),
+}
+
+/// Something just happened that the squirrel answers with one short move. It lasts until the next
+/// change or page, so that coming back to the main view does not play it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cue {
+    MaskOn,
+    MaskOff,
+    Blocked,
+}
+
+/// Which way the user went to the page on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Travel {
+    In,
+    Out,
+}
+
 pub struct State {
     pub service: Service,
     pub daemon: Daemon,
@@ -142,6 +185,12 @@ pub struct State {
     pub draws_window_buttons: bool,
     /// The open pages above the main view, the current one last.
     pub pages: Vec<Page>,
+    /// `None` when the page must be there at once, as after a key.
+    pub travel: Option<Travel>,
+    pub cue: Option<Cue>,
+    /// Whether this connection attempt follows a block. The daemon tries again every few seconds, and
+    /// the squirrel must not shake its head each time.
+    is_retrying: bool,
     pub notice: Option<Notice>,
     pub confirm: Option<Confirm>,
     /// The requests that the window waits for. See [`Self::is_waiting`].
@@ -154,7 +203,8 @@ pub struct State {
     pub recent: Vec<CountryCode>,
     /// In thousandths, for each GB. The currency is the user's own.
     pub price: Option<u64>,
-    /// Where the two preferences are saved. `None` in tests and headless runs.
+    pub updates: Updates,
+    /// Where the preferences are saved. `None` in tests and headless runs.
     prefs_file: Option<PathBuf>,
     /// The clock that countdowns and "5 min ago" read.
     pub now: UnixMillis,
@@ -170,7 +220,11 @@ pub struct State {
     pub tray_shown: Option<bool>,
     pub maps: Maps,
     heads: [Image; 2],
+    mask: Image,
     logos: [Image; 2],
+    /// What happens to a scene that moves, and when.
+    #[cfg(any(test, debug_assertions))]
+    pub story: crate::scenes::Story,
 }
 
 impl State {
@@ -192,6 +246,9 @@ impl State {
             setup: Setup::Elsewhere,
             draws_window_buttons: false,
             pages: Vec::new(),
+            travel: None,
+            cue: None,
+            is_retrying: false,
             notice: None,
             confirm: None,
             busy: Vec::new(),
@@ -200,6 +257,15 @@ impl State {
             chosen: None,
             recent,
             price,
+            updates: Updates {
+                is_automatic: prefs.get(CHECK_UPDATES).unwrap_or(true),
+                last_check: prefs.get(LAST_UPDATE_CHECK).map(UnixMillis),
+                // The next check can be a day away, so a restart must not hide what is known.
+                found: prefs
+                    .get::<String>(LATEST_RELEASE)
+                    .filter(|latest| is_newer(latest))
+                    .map_or(Found::Unknown, Found::Newer),
+            },
             prefs_file: prefs.path().map(Path::to_owned),
             now: SystemTime::now().into(),
             search: TextEdit::default(),
@@ -218,7 +284,10 @@ impl State {
             tray_shown: None,
             maps: Maps::new(waker),
             heads: Logo::ALL.map(|logo| draw(logo.head(), HEAD_SIZE)),
+            mask: draw(MASK, HEAD_SIZE),
             logos: Logo::ALL.map(|logo| draw(logo.svg(), LOGO_SIZE)),
+            #[cfg(any(test, debug_assertions))]
+            story: &[],
         }
     }
 
@@ -234,6 +303,11 @@ impl State {
 
     pub fn head(&self, logo: Logo) -> &Image {
         &self.heads[logo as usize]
+    }
+
+    /// The mask alone, in the same square as the head.
+    pub fn mask(&self) -> &Image {
+        &self.mask
     }
 
     pub fn online(&self) -> Option<&Snapshot> {
@@ -330,8 +404,10 @@ impl State {
     // What the daemon says.
 
     pub fn apply(&mut self, update: Update, tx: &mut Tx) {
-        // A change of protection is news, not an effect. It shows at once.
-        tx.instant();
+        // The window shows a change of protection at once and lets only a few parts move, although
+        // nobody pressed anything.
+        tx.animated();
+        let before = self.banner();
         self.now = SystemTime::now().into();
         match update {
             Update::Online(snapshot) => {
@@ -362,12 +438,39 @@ impl State {
             Update::Reply(task, result) => {
                 self.busy.retain(|busy| *busy != task);
                 match result {
+                    // Most checks start by themselves, so a failure shows only on their page.
+                    Err(message) if task == Task::CheckForUpdate => {
+                        self.note_release(Found::Failed(message), tx);
+                    }
                     Ok(reply) => self.finish(&task, reply, tx),
                     Err(message) => self.fail(format!("{} {message}", failed(&task)), tx),
                 }
             }
         }
+        self.check_when_due();
+        self.give_cue(&before);
         self.refresh_tray();
+    }
+
+    fn give_cue(&mut self, before: &Banner) {
+        let Banner { logo, look, .. } = self.banner();
+        if (logo, look) == (before.logo, before.look) {
+            return;
+        }
+        self.cue = match (before.logo, logo) {
+            _ if look == Look::Blocked && logo == Logo::On => {
+                (!self.is_retrying).then_some(Cue::Blocked)
+            }
+            (Logo::Off, Logo::On) => Some(Cue::MaskOn),
+            // For another connection, the mask only waits above the head.
+            (Logo::On, Logo::Off) if look != Look::Connecting => Some(Cue::MaskOff),
+            _ => None,
+        };
+        self.is_retrying = match look {
+            Look::Blocked => true,
+            Look::Connecting => self.is_retrying,
+            _ => false,
+        };
     }
 
     fn hear(&mut self, event: Event, tx: &mut Tx) {
@@ -436,10 +539,10 @@ impl State {
                 let added = proxies(saved);
                 if saved == rows.len() && country.is_some() {
                     // The main view has "Connect". Adding a proxy does not connect.
-                    self.pages.clear();
+                    self.leave_for(vec![]);
                     self.tell(format!("Added {added}."), tx);
                 } else if saved == rows.len() {
-                    self.pages = vec![next_page];
+                    self.leave_for(vec![next_page]);
                     self.tell(format!("Added {added}. Set a country to connect."), tx);
                 } else {
                     self.tell(
@@ -450,11 +553,11 @@ impl State {
             }
             (Task::AddAccount, _) => {
                 self.account.clear();
-                self.pages.clear();
+                self.leave_for(vec![]);
                 self.tell("Account added.".to_owned(), tx);
             }
             (Task::Remove, _) => {
-                self.pages = vec![Page::Proxies];
+                self.leave_for(vec![Page::Proxies]);
                 self.tell("Proxy removed.".to_owned(), tx);
             }
             (Task::SetCountry, _) => {
@@ -489,10 +592,20 @@ impl State {
                 self.tell("Configuration replaced.".to_owned(), tx);
             }
             (Task::BrowserLink, Reply::BrowserLink(text)) => self.browser = Some(text),
+            (_, Reply::LatestRelease(latest)) => {
+                let known = latest.clone();
+                self.save(move |prefs| prefs.set(LATEST_RELEASE, &known));
+                let found = if is_newer(&latest) {
+                    Found::Newer(latest)
+                } else {
+                    Found::Newest
+                };
+                self.note_release(found, tx);
+            }
             (Task::Setup(change), Reply::Setup(Outcome::Done)) => {
                 self.setup.refresh();
                 let news = if *change == Change::Remove {
-                    self.pages.clear();
+                    self.leave_for(vec![]);
                     self.daemon = Daemon::Offline(Problem::NotRunning);
                     "The background service is gone. You can move Ekorre to the Trash now."
                 } else {
@@ -545,7 +658,89 @@ impl State {
         self.chosen = Some(country);
     }
 
+    // Updates of the app.
+
+    pub fn newer_release(&self) -> Option<&str> {
+        match &self.updates.found {
+            Found::Newer(version) => Some(version),
+            Found::Unknown | Found::Newest | Found::Failed(_) => None,
+        }
+    }
+
+    /// Whether a proxy carries traffic now. The daemon refuses to check without one.
+    pub fn can_check_for_update(&self) -> bool {
+        self.online()
+            .is_some_and(|online| matches!(online.status.state, TunnelState::Connected { .. }))
+    }
+
+    /// Everything that the daemon says ends here, and it reports usage while traffic flows. So a long
+    /// connection gets its daily check without a timer, and an idle one stays quiet.
+    fn check_when_due(&mut self) {
+        let is_due = self.updates.last_check.is_none_or(|last| {
+            // A clock that went back must not put the next check off.
+            let since = self.now.0.checked_sub(last.0);
+            since.is_none_or(|since| u128::from(since) >= UPDATE_CHECK_EVERY.as_millis())
+        });
+        if self.updates.is_automatic && is_due && self.can_check_for_update() {
+            self.check_for_update();
+        }
+    }
+
+    pub fn check_for_update(&mut self) {
+        let now: UnixMillis = SystemTime::now().into();
+        self.updates.last_check = Some(now);
+        self.save(move |prefs| prefs.set(LAST_UPDATE_CHECK, &now.0));
+        self.ask(Task::CheckForUpdate, |client| {
+            client.check_for_update().map(Reply::LatestRelease)
+        });
+    }
+
+    pub fn toggle_update_checks(&mut self) {
+        let is_automatic = !self.updates.is_automatic;
+        self.updates.is_automatic = is_automatic;
+        self.save(move |prefs| prefs.set(CHECK_UPDATES, &is_automatic));
+        self.check_when_due();
+    }
+
+    fn note_release(&mut self, found: Found, tx: &mut Tx) {
+        // A release does not go away because a later check fails.
+        if matches!(found, Found::Failed(_)) && self.newer_release().is_some() {
+            return;
+        }
+        self.updates.found = found;
+        if self.page() == Some(Page::About) {
+            tx.announce(self.update_status(), LiveRegion::Polite);
+        }
+    }
+
+    pub fn update_status(&self) -> String {
+        match &self.updates.found {
+            Found::Newer(version) => format!("Ekorre {version} is available."),
+            _ if self.is_busy(&Task::CheckForUpdate) => "Checking for updates.".to_owned(),
+            _ if !self.can_check_for_update() => {
+                "Connect to check. Ekorre looks for updates only through your proxy.".to_owned()
+            }
+            Found::Unknown => "Not checked since Ekorre started.".to_owned(),
+            Found::Newest => "Ekorre is up to date.".to_owned(),
+            Found::Failed(message) => format!("{} {message}", failed(&Task::CheckForUpdate)),
+        }
+    }
+
+    /// Opens the page of the newer release in the browser. Installing it is up to the user.
+    pub fn open_release(&mut self, tx: &mut Tx) {
+        if let Some(version) = self.newer_release() {
+            let page = format!("{RELEASE_PAGE}{version}");
+            self.visit(&page, tx);
+        }
+    }
+
     // What the user does.
+
+    pub fn visit(&mut self, url: &str, tx: &mut Tx) {
+        if tx.open_url(url).is_err() {
+            self.fail(format!("Could not open browser. Visit {url}"), tx);
+        }
+    }
 
     /// Starts one request of a kind at a time, so two presses cannot race each other.
     fn start(&mut self, task: Task, run: impl FnOnce(&Service)) {
@@ -573,7 +768,9 @@ impl State {
     }
 
     pub fn act(&mut self, action: Action, tx: &mut Tx) {
-        tx.instant();
+        if tx.by_keys() {
+            tx.instant();
+        }
         self.notice = None;
         match action {
             Action::Connect(country) | Action::Retry(country) | Action::Reconnect(country) => {
@@ -621,17 +818,31 @@ impl State {
 
     /// Connects and shows the main view, where the progress is.
     pub fn connect(&mut self, country: CountryCode, tx: &mut Tx) {
-        tx.instant();
+        if tx.by_keys() {
+            tx.instant();
+        }
         self.chosen = Some(country);
-        self.pages.clear();
+        self.leave_for(vec![]);
+        self.travel = self.travel.filter(|_| !tx.by_keys());
         self.notice = None;
         // An older "Connect" may still wait for its answer. The newest one counts.
         self.busy.retain(|task| *task != Task::Connect);
         self.tell_daemon(Task::Connect, move |client| client.connect_to(country));
     }
 
+    /// Shows a page that is closer to the main view, or that view itself.
+    fn leave_for(&mut self, pages: Vec<Page>) {
+        if self.pages != pages {
+            self.travel = Some(Travel::Out);
+            self.cue = None;
+            self.pages = pages;
+        }
+    }
+
     pub fn open(&mut self, page: Page, tx: &mut Tx) {
         tx.instant();
+        self.travel = (!tx.by_keys()).then_some(Travel::In);
+        self.cue = None;
         self.notice = None;
         self.confirm = None;
         self.search.clear();
@@ -646,6 +857,8 @@ impl State {
 
     pub fn back(&mut self, tx: &mut Tx) {
         tx.instant();
+        self.travel = (!tx.by_keys()).then_some(Travel::Out);
+        self.cue = None;
         self.notice = None;
         self.confirm = None;
         self.search.clear();
@@ -947,6 +1160,11 @@ fn version(text: &str) -> Vec<u32> {
     numbers.unwrap_or_default()
 }
 
+/// Whether a release is newer than this program. A build from source can be ahead of all of them.
+fn is_newer(release: &str) -> bool {
+    version(release) > version(env!("CARGO_PKG_VERSION"))
+}
+
 /// Whether one state follows from the other within the same connection, as when the exit check
 /// reports the address.
 fn is_same_connection(old: &TunnelState, new: &TunnelState) -> bool {
@@ -958,9 +1176,19 @@ fn is_same_connection(old: &TunnelState, new: &TunnelState) -> bool {
 }
 
 /// Runs before each frame, and returns true only when it changed something on screen.
-pub fn poll(state: &mut State, _seconds: f64, tx: &mut Tx) -> bool {
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+pub fn poll(state: &mut State, seconds: f64, tx: &mut Tx) -> bool {
+    #[cfg(any(test, debug_assertions))]
+    let is_told = crate::scenes::tell(state, seconds, tx);
+    #[cfg(not(any(test, debug_assertions)))]
+    let is_told = false;
+    let has_moved = count_down(state, tx);
     let has_new_map = state.draw_map();
-    count_down(state, tx) || has_new_map
+    if has_new_map {
+        // Another country fades in and gets its pin, although nobody pressed anything.
+        tx.animated();
+    }
+    is_told || has_moved || has_new_map
 }
 
 /// Asks for the next second only while there is a countdown, so an idle window does no work.
@@ -997,6 +1225,7 @@ fn failed(task: &Task) -> &'static str {
         Task::ReadConfig => "The file cannot be used, and nothing was changed.",
         Task::ImportConfig => "The configuration was not replaced.",
         Task::BrowserLink => "The browser link did not run.",
+        Task::CheckForUpdate => "Could not check for updates.",
         Task::Setup(Change::Install) => "Ekorre was not set up.",
         Task::Setup(Change::Authorize) => "This account was not allowed.",
         Task::Setup(Change::Remove) => "The background service was not removed.",

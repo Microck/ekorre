@@ -77,7 +77,9 @@ pub struct Maps {
     images: ImageCache,
     /// The newest first. The first one is wanted now.
     drawn: Vec<(Key, Image)>,
-    shown: Option<Image>,
+    shown: Option<(Option<CountryCode>, Image)>,
+    /// Whether the map on screen has another country than the one before it.
+    pub has_moved: bool,
     /// Holds up the frame until the map is ready. Only for headless pictures, which have no later
     /// frame that could show it.
     pub waits: bool,
@@ -90,6 +92,7 @@ impl Maps {
             images: ImageCache::new(waker),
             drawn: Vec::new(),
             shown: None,
+            has_moved: false,
             waits: false,
         }
     }
@@ -119,17 +122,19 @@ impl Maps {
             // The file is part of the program and a test draws it, so this cannot fail.
             let _ = wanted.wait();
         }
-        let is_shown = |shown: &Image| shown.id() == wanted.id();
+        let is_shown = |(_, shown): &(_, Image)| shown.id() == wanted.id();
         if self.shown.as_ref().is_some_and(is_shown) || !wanted.is_ready() {
             return false;
         }
-        self.shown = Some(wanted.clone());
+        self.has_moved = self.shown.as_ref().is_some_and(|(old, _)| *old != country);
+        self.shown = Some((country, wanted.clone()));
         true
     }
 
-    /// `None` until the first map is ready.
-    pub fn shown(&self) -> Option<&Image> {
-        self.shown.as_ref()
+    /// The country in the middle of the map, or `None` for the world, and the map itself. There is
+    /// nothing until the first map is ready.
+    pub fn shown(&self) -> Option<(Option<CountryCode>, &Image)> {
+        self.shown.as_ref().map(|(country, map)| (*country, map))
     }
 }
 
@@ -152,7 +157,7 @@ mod tests {
         maps.show(Some(country(code)), look);
         maps.waits = false;
         assert!(maps.drawn[0].1.is_ready());
-        assert_eq!(maps.shown().unwrap().id(), maps.drawn[0].1.id());
+        assert_eq!(maps.shown().unwrap().1.id(), maps.drawn[0].1.id());
     }
 
     fn view_box(svg: &str) -> [f64; 4] {
@@ -208,7 +213,7 @@ mod tests {
     fn a_map_is_drawn_once_for_each_country_and_look() {
         let mut maps = maps();
         settle(&mut maps, "SE", Look::Disconnected);
-        let first = maps.shown().unwrap().id();
+        let first = maps.shown().unwrap().1.id();
         // An idle window and an open drawer ask for the same map again and again.
         for _ in 0..3 {
             assert!(!maps.show(Some(country("SE")), Look::Disconnected));
@@ -216,10 +221,10 @@ mod tests {
         assert_eq!(maps.drawn.len(), 1);
 
         settle(&mut maps, "SE", Look::Connected);
-        assert_ne!(maps.shown().unwrap().id(), first);
+        assert_ne!(maps.shown().unwrap().1.id(), first);
         // The way back needs no drawing, so the map is there at once.
         assert!(maps.show(Some(country("SE")), Look::Disconnected));
-        assert_eq!(maps.shown().unwrap().id(), first);
+        assert_eq!(maps.shown().unwrap().1.id(), first);
         assert_eq!(maps.drawn.len(), 2);
     }
 
@@ -227,9 +232,9 @@ mod tests {
     fn the_old_map_stays_until_the_new_one_is_ready_and_only_a_few_are_kept() {
         let mut maps = maps();
         settle(&mut maps, "SE", Look::Connected);
-        let first = maps.shown().unwrap().id();
+        let first = maps.shown().unwrap().1.id();
         if !maps.show(Some(country("JP")), Look::Connected) {
-            assert_eq!(maps.shown().unwrap().id(), first);
+            assert_eq!(maps.shown().unwrap().1.id(), first);
         }
         for code in ["DE", "NL", "FR", "ES"] {
             maps.show(Some(country(code)), Look::Connected);

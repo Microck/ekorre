@@ -86,13 +86,13 @@ fn the_map_follows_the_state_and_not_the_drawer() {
     assert_eq!(x + width / 2.0, NORMAL.0 / 2.0);
     assert!(window.find("pin").is_some());
 
-    let map = window.state.maps.shown().unwrap().id();
+    let map = window.state.maps.shown().unwrap().1.id();
     window.click("details");
     for _ in 0..20 {
         window.frame(0.02);
         window.update(|state, tx| assert!(!poll(state, 0.0, tx)));
     }
-    assert_eq!(window.state.maps.shown().unwrap().id(), map);
+    assert_eq!(window.state.maps.shown().unwrap().1.id(), map);
 
     // Without a country there is no place to stand on.
     assert!(open("empty", NORMAL).find("pin").is_none());

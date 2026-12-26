@@ -34,10 +34,14 @@ mod unix {
         TunnelState, UpstreamFailure,
         ipc::{Response, Status},
     };
-    use ekorre_net::testing::{ProxyKind, TestProxy, exit_service, fixture, udp_responder};
+    use ekorre_net::testing::{
+        ProxyKind, TestProxy, exit_service, fixture, release_service, udp_responder,
+    };
     use serde_json::{Value, json};
 
     const PASSWORD: &str = "s3cret-pw";
+    /// Where the check for an update goes.
+    const RELEASES: &str = "github.com:443";
     /// The window looks for a daemon every three seconds, and a connection takes far less.
     const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -76,6 +80,8 @@ mod unix {
                 norwegian: start(ProxyKind::Http, "erik-no", "203.0.113.25").await,
             };
             world.german.refuse_port(993);
+            let release = release_service("9.10.2").await;
+            world.swedish.route(RELEASES, release);
             world
         }
     }
@@ -102,6 +108,7 @@ mod unix {
 
         lab.fills_the_inventory(&world);
         lab.probes_every_proxy(&world, &mut window);
+        lab.finds_an_update_once_a_day(&world, &mut window);
         lab.connects_through_every_kind(&world, &mut window);
         lab.changes_the_mode(&mut window);
         lab.signs_in_to_a_network(&world, &mut window);
@@ -157,6 +164,16 @@ mod unix {
             // A Firefox that has run once, so that `ekorre-nmh` finds it.
             fs::create_dir_all(folder.join("home/.mozilla/firefox")).unwrap();
             fs::create_dir(folder.join("run")).unwrap();
+            // The browser of the desktop. It only writes down what it should open.
+            fs::create_dir(folder.join("bin")).unwrap();
+            let browser = folder.join("bin/xdg-open");
+            let opened = folder.join("opened");
+            fs::write(
+                &browser,
+                format!("#!/bin/sh\necho \"$1\" >>'{}'\n", opened.display()),
+            )
+            .unwrap();
+            fs::set_permissions(&browser, fs::Permissions::from_mode(0o755)).unwrap();
             fs::set_permissions(folder.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
             Self {
                 programs,
@@ -173,7 +190,9 @@ mod unix {
         /// or the session bus of the person who runs this test.
         fn command(&self, program: &str) -> Command {
             let mut command = Command::new(self.programs.join(program));
+            let path = std::env::var("PATH").unwrap();
             command
+                .env("PATH", format!("{}:{path}", self.path("bin").display()))
                 .env("EKORRE_SOCKET", self.path("ekorred.sock"))
                 .env("HOME", self.path("home"))
                 .env("XDG_RUNTIME_DIR", self.path("run"))
@@ -390,6 +409,42 @@ mod unix {
             window.is_accessible("countries");
             window.press("back");
             passed("a probe finds the country of a proxy, and the window lists it");
+        }
+
+        /// The connections of the next steps add no check, because one is enough for the day.
+        fn finds_an_update_once_a_day(&self, world: &World, window: &mut Window) {
+            let checks = || {
+                let requests = world.swedish.requests();
+                requests.iter().filter(|to| *to == RELEASES).count()
+            };
+            window.press("open-settings");
+            window.press("open-about");
+            window.shows("Connect to check. Ekorre looks for updates only through your proxy.");
+            assert_eq!(checks(), 0, "a check without a connection");
+
+            self.text(&["connect", "SE"], "");
+            window.shows("Ekorre 9.10.2 is available.");
+            window.is_accessible("about");
+            window.press("check-updates");
+            window.photo("update");
+            window.press("check-updates");
+            window.press("download-update");
+            let page = wait("the browser gets the page of the release", || {
+                fs::read_to_string(self.path("opened")).ok()
+            });
+            assert_eq!(
+                page,
+                "https://github.com/Microck/ekorre/releases/tag/v9.10.2\n"
+            );
+            window.press("back");
+            window.shows("9.10.2 available");
+            window.press("back");
+            self.disconnects(window);
+            self.text(&["connect", "SE"], "");
+            window.shows("192.0.2.24");
+            self.disconnects(window);
+            assert_eq!(checks(), 1, "one check a day");
+            passed("the window finds a newer release through the proxy, once a day");
         }
 
         fn connects_through_every_kind(&self, world: &World, window: &mut Window) {

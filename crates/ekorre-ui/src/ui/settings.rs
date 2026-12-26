@@ -73,12 +73,11 @@ fn pages(s: &State, has_settings: bool) -> El {
             Page::Service,
         ));
     }
-    rows.push(open(
-        "open-about",
-        "About",
-        env!("CARGO_PKG_VERSION"),
-        Page::About,
-    ));
+    let newer = s
+        .newer_release()
+        .map(|version| format!("{version} available"));
+    let version = newer.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
+    rows.push(open("open-about", "About", version, Page::About));
     group("pages", rows).mt(theme().space.s3)
 }
 
@@ -547,6 +546,36 @@ fn limits() -> Vec<&'static str> {
     limits
 }
 
+fn updates(s: &State) -> El {
+    let action = if s.newer_release().is_some() {
+        button("download-update", "Download", Kind::Secondary, true)
+            .on_press(|s: &mut State, tx: &mut Tx| s.open_release(tx))
+    } else {
+        let is_free = s.can_check_for_update() && !s.is_busy(&Task::CheckForUpdate);
+        button("check-for-update", "Check now", Kind::Secondary, is_free)
+            .on_press(|s: &mut State, _: &mut Tx| s.check_for_update())
+    };
+    let daily = switch(
+        "check-updates",
+        "Check for updates",
+        &[
+            "Asks GitHub once a day while connected, only through your proxy. You install updates \
+             yourself.",
+        ],
+        s.updates.is_automatic,
+        true,
+    )
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        tx.instant();
+        s.toggle_update_checks();
+    });
+    block("updates")
+        .gap(theme().space.s3)
+        .child(group("update-checks", [daily]))
+        .child(remark(s.update_status()))
+        .child(action)
+}
+
 pub fn about(s: &State) -> El {
     let t = theme();
     let banner = s.banner();
@@ -576,6 +605,8 @@ pub fn about(s: &State) -> El {
             t.label,
             "https://db-ip.com".to_owned(),
         ),
+        section("Updates"),
+        updates(s),
         section("What to know"),
         facts,
     ])

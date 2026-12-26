@@ -595,16 +595,13 @@ fn main_buttons(state: &TunnelState, chosen: Option<CountryCode>) -> (Action, Op
     }
 }
 
-/// The mask means that Ekorre covers this device, so it comes off whenever nothing is protected:
-/// after an error, and in system-proxy mode while it connects and when the proxy failed, because
-/// other apps go online directly. While a tunnel connects it stays on, because the ring around the
-/// pin shows that this is not finished.
+/// The mask on the face means that Ekorre covers this device, so it comes off whenever nothing is
+/// protected: after an error, and in system-proxy mode when the proxy failed, because other apps go
+/// online directly. While Ekorre connects it is off too. The window lets it hang above the head
+/// then, and it comes down onto the face only when this function says so.
 fn logo(status: &Status) -> Logo {
     let is_on = match status.state {
-        TunnelState::Disconnected { .. } => false,
-        TunnelState::Connecting {
-            mode: Mode::Tunnel, ..
-        } => true,
+        TunnelState::Disconnected { .. } | TunnelState::Connecting { .. } => false,
         _ => status.protection != Protection::None,
     };
     if is_on { Logo::On } else { Logo::Off }

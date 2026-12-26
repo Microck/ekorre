@@ -1,28 +1,30 @@
 //! The main view: the map with the country in the colour of the state, the squirrel that stands on
 //! it, and a panel at the bottom with the state, the details and the buttons.
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::PI;
 
-use ekorre_core::{SourceId, SourceView, documented_ports_notice};
-use rune::{El, Icon, LiveRegion, ScrollSpec, SurfaceFit, TextCase, Tx, col, el, icon, row, text};
+use ekorre_core::{CountryCode, SourceId, SourceView, documented_ports_notice};
+use rune::{
+    Anim, El, Icon, LiveRegion, ScrollSpec, TextCase, Transition, Tx, col, el, icon, row, text,
+};
 
 use super::{
-    Kind, answers, arrow, asking, bar, button, button_frame, button_text, carries,
-    countries::unread, hint, icon_button, notice, paragraph, strip, window_buttons,
+    Kind, answers, arrow, asking, bar, button, button_frame, button_text, carries, checking,
+    countries::unread,
+    hint, icon_button, notice, paragraph,
+    squirrel::{circle, disc, ring, ripple, searching, squirrel, tail},
+    strip, turning, window_buttons,
 };
 use crate::{
     banner::{Action, Banner, Connection, SIGN_IN_MINUTES, Second, SwitchRow, Tone},
     map::{MAP_SIZE, has_pin},
-    model::{Confirm, Page, State},
+    model::{Confirm, Daemon, Page, State},
     service::{Snapshot, Task},
     setup::Change,
     status::{
         CAP_WARNING, cap_warning, closed_ports, cost, exit_country, month_usage, refused_ports,
     },
-    theme::{
-        ACCOUNT, ALERT, CHEVRON_UP, GEAR, Look, PROXIES, REFRESH, RING_QUARTER, StatusColors, WIFI,
-        theme,
-    },
+    theme::{ACCOUNT, ALERT, CHEVRON_UP, GEAR, Look, PROXIES, REFRESH, StatusColors, WIFI, theme},
 };
 
 /// Where the pin points, from the top of the canvas. The panel is below it in every state of a
@@ -30,14 +32,19 @@ use crate::{
 const PIN_Y: f32 = 132.0;
 /// The middle of the disc above the pin.
 const DISC_Y: f32 = PIN_Y - 58.0;
+/// The seconds that a new map gets to reach the graphics card.
+const MAP_ARRIVAL: f32 = 0.06;
 /// The room on the right of the panel for the button that opens the details.
 const CHEVRON_ROOM: f32 = 32.0;
 
-pub fn view(s: &State, root: El, controls: f32) -> El {
+/// The header, the strip below it and the rest.
+pub fn view(s: &State, controls: f32) -> (El, Option<El>, El) {
     let banner = s.banner();
-    root.child(header(s, &banner, controls))
-        .children(top_notice(s, &banner))
-        .child(canvas(s, &banner))
+    (
+        header(s, &banner, controls),
+        top_notice(s, &banner),
+        canvas(s, &banner),
+    )
 }
 
 fn header(s: &State, banner: &Banner, controls: f32) -> El {
@@ -47,7 +54,7 @@ fn header(s: &State, banner: &Banner, controls: f32) -> El {
     };
     bar(s, t.space.s3, controls)
         .gap(t.space.s2)
-        .child(squirrel(s, banner, 32.0).key("logo"))
+        .child(el().key("logo").child(squirrel(s, banner, 32.0, false)))
         .child(
             text("Ekorre")
                 .role("heading")
@@ -68,14 +75,6 @@ fn header(s: &State, banner: &Banner, controls: f32) -> El {
                 .child(link("open-settings", "Settings", &GEAR, Page::Settings)),
         )
         .children(window_buttons(s))
-}
-
-/// The head of the squirrel. The panel says in words what the mask shows, so a screen reader can
-/// skip it.
-fn squirrel(s: &State, banner: &Banner, size: f32) -> El {
-    el().size(size, size)
-        .pixels_fit(s.head(banner.logo).pixels(), SurfaceFit::Fit)
-        .a11y_hidden()
 }
 
 /// The one sentence below the header: the result of the last action, or the first warning.
@@ -149,13 +148,32 @@ fn warnings(online: &Snapshot, banner: &Banner) -> Vec<String> {
 fn canvas(s: &State, banner: &Banner) -> El {
     let t = theme();
     let ocean = t.ocean;
-    let map = s.maps.shown().map(|map| {
+    let shown = s.maps.shown();
+    let map = shown.map(|(_, map)| {
         el().key("map")
             .absolute_frac(0.5, 0.0)
             .offset(-MAP_SIZE / 2.0, PIN_Y - MAP_SIZE / 2.0)
             .size(MAP_SIZE, MAP_SIZE)
-            .pixels(map.pixels())
             .a11y_hidden()
+            // The same country in the colour of another state does not fade: that colour is news.
+            .child_exit_motion(if s.maps.has_moved {
+                t.motion.map.into()
+            } else {
+                Anim::INSTANT
+            })
+            .child(
+                // Rune draws what leaves above what comes, so the old map fades out over the new
+                // one. It stays whole for a moment first, because the graphics card needs a few
+                // frames to take in a picture of this size.
+                el().key(format!("map-{:?}", map.id()))
+                    .absolute(0.0, 0.0)
+                    .size(MAP_SIZE, MAP_SIZE)
+                    .animated_changes()
+                    .transition(Transition::opacity())
+                    .transition_motion(Anim::INSTANT, Anim::INSTANT)
+                    .exit_delay(MAP_ARRIVAL)
+                    .pixels(map.pixels()),
+            )
     });
     // The land fades into the sea towards the edges, so that the panel and the pin stand out.
     let vignette = el()
@@ -174,9 +192,22 @@ fn canvas(s: &State, banner: &Banner) -> El {
             ],
         )
         .a11y_hidden();
+    // The map of another country comes a moment later. The pin waits for it, because until then it
+    // would stand on the wrong one.
+    let place = shown.map_or(banner.place, |(country, _)| country);
     let colors = t
         .status(banner.look)
         .filter(|_| banner.place.is_some_and(has_pin));
+    let pin = colors
+        .zip(place)
+        .map(|(colors, place)| pin(s, banner, colors, place));
+    let is_searching = matches!(s.daemon, Daemon::Starting) || s.is_setting_up();
+    let searching = (is_searching && pin.is_none()).then(|| {
+        el().key("search")
+            .absolute_frac(0.5, 0.0)
+            .offset(-t.size.pin / 2.0, DISC_Y - t.size.pin / 2.0)
+            .child(searching(s))
+    });
     el().key("canvas")
         .w_full()
         .grow(1.0)
@@ -185,62 +216,65 @@ fn canvas(s: &State, banner: &Banner) -> El {
         .fill(ocean)
         .children(map)
         .child(vignette)
-        .children(colors.map(|colors| pin(s, banner, colors)))
+        .children(pin)
+        .children(searching)
         .child(panel(s, banner))
 }
 
 /// The squirrel on its country, in a ring with the colour of the state.
-fn pin(s: &State, banner: &Banner, colors: &StatusColors) -> El {
+fn pin(s: &State, banner: &Banner, colors: &StatusColors, place: CountryCode) -> El {
+    const SPOT: f32 = 56.0;
+    const TAIL: f32 = 16.0;
+
     let t = theme();
-    let ring = colors.indicator;
-    // A circle on the centre line of the canvas.
-    let at = |size: f32, y: f32| {
-        el().absolute_frac(0.5, 0.0)
-            .offset(-size / 2.0, y - size / 2.0)
+    let color = colors.indicator;
+    let size = t.size.pin;
+    let top = DISC_Y - size / 2.0;
+    let is_connecting = banner.progress.is_some();
+    // Another pending change, or a check of a proxy. The words are in the panel.
+    let is_pending = s.is_waiting()
+        || banner.look == Look::Connecting
+        || s.busy.iter().any(|task| matches!(task, Task::Probe(_)));
+    let dot = circle(11.0, if is_connecting { t.sunken } else { color });
+    let spot = circle(SPOT, color.alpha(0.25))
+        .child(circle(20.0, t.sunken).child(circle(16.0, t.text).child(dot)));
+    let below = |size: f32, y: f32| {
+        el().absolute((t.size.pin - size) / 2.0, y - size / 2.0 - top)
             .size(size, size)
-            .radius(size / 2.0)
     };
-    let disc = at(t.size.pin, DISC_Y)
-        .fill(t.sunken)
-        .center()
-        .box_shadow(t.pin_shadow);
-    let disc = match banner.progress {
-        // A quarter for each step. A spinner would draw the window again all the time.
-        Some(done) => disc.children((0..4).map(|quarter| {
-            let is_done = quarter < done;
-            icon(&RING_QUARTER, t.size.pin)
+    // Everything is in one box, so that it moves as one and rounds to the pixels as one.
+    let standing = el()
+        .key(format!("pin-{place}"))
+        .absolute_frac(0.5, 0.0)
+        .offset(-size / 2.0, top)
+        .size(size, PIN_Y + SPOT / 2.0 - top)
+        .animated_changes()
+        .transition(Transition::asymmetric(
+            Transition::offset(0.0, -18.0).combined(Transition::opacity()),
+            // The old one still shows the state from before.
+            Transition::none(),
+        ))
+        .transition_motion(t.motion.drop, Anim::INSTANT)
+        .transition_opacity_motion(t.motion.press, Anim::INSTANT);
+    // The pin itself moves, but the ring and the spot show the state, so they change at once.
+    let parts = el()
+        .size(size, PIN_Y + SPOT / 2.0 - top)
+        .instant_changes()
+        .child(below(SPOT, PIN_Y).children(ripple(s, SPOT, color)))
+        .child(below(SPOT, PIN_Y).child(spot))
+        .child(below(TAIL, PIN_Y - 26.0).child(tail(TAIL)))
+        .child(
+            disc()
                 .absolute(0.0, 0.0)
-                .icon_rotation(quarter as f32 * FRAC_PI_2)
-                .color(if is_done { ring } else { t.track })
-        })),
-        None => disc.child(
-            el().absolute(2.0, 2.0)
-                .size(t.size.pin - 4.0, t.size.pin - 4.0)
-                .radius(t.size.pin / 2.0 - 2.0)
-                .border(2.5, ring),
-        ),
-    };
+                .children(ring(banner.progress, color, is_pending))
+                .child(squirrel(s, banner, 42.0, true)),
+        );
     el().key("pin")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .a11y_hidden()
-        .child(at(56.0, PIN_Y).fill(ring.alpha(0.25)))
-        .child(at(20.0, PIN_Y).fill(t.sunken))
-        .child(at(16.0, PIN_Y).fill(t.text))
-        .child(at(11.0, PIN_Y).fill(if banner.progress.is_some() {
-            t.sunken
-        } else {
-            ring
-        }))
-        // The corner of a turned square is the tail of the disc.
-        .child(
-            at(16.0, PIN_Y - 26.0)
-                .radius(3.0)
-                .rotate(PI / 4.0)
-                .fill(t.sunken),
-        )
-        .child(disc.child(squirrel(s, banner, 42.0)))
+        .child(standing.child(parts))
 }
 
 fn panel(s: &State, banner: &Banner) -> El {
@@ -292,7 +326,9 @@ fn panel(s: &State, banner: &Banner) -> El {
                 .key("drawer")
                 .w_full()
                 .animated_changes()
-                .animated_height_auto(s.details_open, t.disclosure)
+                // It goes at once with its connection.
+                .transition(Transition::none())
+                .animated_height_auto(s.details_open, t.motion.disclosure)
                 .child(if s.details_open {
                     details
                 } else {
@@ -548,6 +584,7 @@ fn details(s: &State, online: &Snapshot, banner: &Banner, connection: &Connectio
                     "Check proxy"
                 };
                 button("check-active", label, Kind::Secondary, !is_checking)
+                    .children(checking(is_checking))
                     .on_press(move |s: &mut State| s.probe(id, country))
             }
         });
@@ -656,7 +693,7 @@ fn buttons(s: &State, banner: &Banner) -> Vec<El> {
                 .help("Reconnect")
                 .on_press(move |s: &mut State, tx: &mut Tx| s.connect(country, tx))
                 .child(
-                    icon(&REFRESH, t.size.icon)
+                    turning(icon(&REFRESH, t.size.icon), is_waiting)
                         .color(if is_waiting { t.text_disabled } else { t.text })
                         .a11y_hidden(),
                 );

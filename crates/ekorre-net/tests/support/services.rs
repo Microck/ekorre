@@ -38,12 +38,26 @@ pub async fn echo_server_at(listen: SocketAddr) -> SocketAddr {
 /// The web service of the exit check, over HTTPS. It reports `ip` for every caller, in the format of
 /// Cloudflare's trace page.
 pub async fn exit_service(listen: SocketAddr, ip: IpAddr) -> SocketAddr {
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close";
+    let body = format!("fl=1f1\nh=exit.test\nip={ip}\nts=1798118830\nloc=XX\n");
+    https_service(listen, format!("{head}\r\n\r\n{body}")).await
+}
+
+/// Leads to the page of `version`, as GitHub does for the newest release.
+pub async fn release_service(version: &str) -> SocketAddr {
+    let page = format!("https://github.com/Microck/ekorre/releases/tag/v{version}");
+    let reply = format!("HTTP/1.1 302 Found\r\nLocation: {page}\r\nContent-Length: 0\r\n\r\n");
+    https_service("127.0.0.1:0".parse().unwrap(), reply).await
+}
+
+/// Gives every request the same answer.
+async fn https_service(listen: SocketAddr, reply: String) -> SocketAddr {
     let listener = TcpListener::bind(listen).await.unwrap();
     let address = listener.local_addr().unwrap();
     let acceptor = TlsAcceptor::from(super::server_tls());
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
-            let acceptor = acceptor.clone();
+            let (acceptor, reply) = (acceptor.clone(), reply.clone());
             tokio::spawn(async move {
                 let Ok(mut socket) = acceptor.accept(socket).await else {
                     return;
@@ -56,9 +70,6 @@ pub async fn exit_service(listen: SocketAddr, ip: IpAddr) -> SocketAddr {
                         _ => return,
                     }
                 }
-                let body = format!("fl=1f1\nh=exit.test\nip={ip}\nts=1798118830\nloc=XX\n");
-                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close";
-                let reply = format!("{head}\r\n\r\n{body}");
                 let _ = socket.write_all(reply.as_bytes()).await;
                 let _ = socket.shutdown().await;
             });

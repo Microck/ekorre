@@ -43,6 +43,7 @@ Because Ekorre forwards domain names unresolved to the proxy, the provider sees 
 - **End-to-end encryption stays with your apps.** HTTPS and other TLS protocols protect payload contents from the proxy, while destination hostnames and SNI remain visible to the proxy.
 - **TLS to HTTPS proxies.** When you configure an `https://` proxy, `ekorred` verifies the proxy's TLS certificate against the operating system trust store (`rustls-platform-verifier`) with no option to disable verification.
 - **Exit check service.** To observe your exit IP, `ekorred` requests `exit_check_url` (default `https://www.cloudflare.com/cdn-cgi/trace`) through the proxy over TLS and ignores any country claimed by the remote service. That endpoint sees only the proxy's exit IP address.
+- **Update check.** While connected, the desktop window asks `ekorred` at most once a day to request `https://github.com/Microck/ekorre/releases/latest` through the active proxy. GitHub sees the exit IP address and that the request is about Ekorre. `ekorred` refuses the check in every other state, so it never uses your own address or passes the kill switch. Turn it off under **Settings** -> **About**.
 
 ## Where passwords live
 

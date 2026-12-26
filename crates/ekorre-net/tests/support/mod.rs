@@ -5,7 +5,7 @@
 //! their own, so a mistake in the crate cannot hide behind the same mistake here.
 //!
 //! `test-ca.crt` signed `test-server.crt`, which is valid for `localhost`, `exit.test`,
-//! `proxy.test` and 127.0.0.1. Its key, `test-server-key.txt`, is a public fixture. Making one for
+//! `proxy.test`, `github.com` and 127.0.0.1. Its key, `test-server-key.txt`, is a public fixture. Making one for
 //! each run would need an `openssl` program, which Windows and minimal systems lack.
 //! `test-countries.mmdb` puts 192.0.2.0/24 and 2001:db8::/32 in Sweden and 198.51.100.0/24 in
 //! Germany.
@@ -30,7 +30,8 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
 };
 pub use services::{
-    dns_server, echo_server, echo_server_at, exit_service, udp_responder, udp_responder_at,
+    dns_server, echo_server, echo_server_at, exit_service, release_service, udp_responder,
+    udp_responder_at,
 };
 
 #[allow(deprecated, reason = "ring is the only provider in this workspace")]
