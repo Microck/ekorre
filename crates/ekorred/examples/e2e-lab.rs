@@ -25,6 +25,10 @@ mod unix {
         os::unix::{fs::PermissionsExt, net::UnixStream},
         path::{Path, PathBuf},
         process::{Child, Command, Stdio},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
         thread::sleep,
         time::{Duration, Instant},
     };
@@ -38,6 +42,10 @@ mod unix {
         ProxyKind, TestProxy, exit_service, fixture, release_service, udp_responder,
     };
     use serde_json::{Value, json};
+    use tokio::{
+        io::copy_bidirectional,
+        net::{TcpListener, TcpStream},
+    };
 
     const PASSWORD: &str = "s3cret-pw";
     /// Where the check for an update goes.
@@ -59,6 +67,8 @@ mod unix {
         norwegian: TestProxy,
         /// Stands in for GitHub, with and without a proxy.
         github: SocketAddr,
+        /// How often someone reached it, whichever way.
+        github_visits: Arc<AtomicUsize>,
     }
 
     impl World {
@@ -74,9 +84,10 @@ mod unix {
                     .route("9.9.9.9:53", udp_responder().await);
                 proxy
             };
-            let github = release_service("9.10.2").await;
+            let (github, github_visits) = counted(release_service("9.10.2").await).await;
             let world = Self {
                 github,
+                github_visits,
                 swedish: start(ProxyKind::Socks5, "alice", "192.0.2.24").await,
                 german: start(ProxyKind::Http, "bob", "198.51.100.24").await,
                 french: start(ProxyKind::Https, "claire", "203.0.113.24").await,
@@ -87,6 +98,24 @@ mod unix {
             world.swedish.route(RELEASES, github);
             world
         }
+    }
+
+    /// Passes connections on to `server` and counts them.
+    async fn counted(server: SocketAddr) -> (SocketAddr, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let visits = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&visits);
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut server = TcpStream::connect(server).await?;
+                    copy_bidirectional(&mut client, &mut server).await
+                });
+            }
+        });
+        (address, visits)
     }
 
     pub(super) fn main() {
@@ -441,7 +470,9 @@ mod unix {
             self.text(&["connect", "SE"], "");
             window.shows("192.0.2.24");
             self.disconnects(window);
-            assert_eq!(checks(), 0, "one check a day");
+            assert_eq!(checks(), 0, "a check through the proxy");
+            let visits = world.github_visits.load(Ordering::SeqCst);
+            assert_eq!(visits, 1, "one check a day");
             passed("the window finds a newer release without a proxy, once a day");
         }
 

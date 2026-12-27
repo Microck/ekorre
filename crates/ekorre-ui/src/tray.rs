@@ -51,14 +51,14 @@ pub fn view(state: &State) -> TrayView {
     }
     menu.push(TrayItem::Separator);
     if let Some(version) = state.newer_release() {
-        let label = if state.updates.installing.is_some() {
+        let label = if state.updates.installing {
             "Updating Ekorre".to_owned()
         } else if state.can_install_update() {
             format!("Update to Ekorre {version}")
         } else {
             format!("Download Ekorre {version}")
         };
-        let is_enabled = state.updates.installing.is_none();
+        let is_enabled = !state.updates.installing;
         menu.push(TrayItem::action(UPDATE, label).enabled(is_enabled));
     }
     menu.extend([

@@ -564,7 +564,7 @@ fn limits() -> Vec<&'static str> {
 }
 
 fn updates(s: &State) -> El {
-    let action = if s.updates.installing.is_some() {
+    let action = if s.updates.installing {
         button("install-update", "Updating", Kind::Primary, false)
     } else if s.newer_release().is_some() && s.can_install_update() {
         button("install-update", "Update", Kind::Primary, true)

@@ -524,11 +524,11 @@ pub const SCENES: &[Scene] = &[
     }),
     ("update-installing", |s| {
         scene(s, "update-available");
-        s.updates.installing = Some(s.now);
+        s.updates.installing = true;
     }),
     ("update-restarting", |s| {
         s.daemon = Daemon::Offline(Problem::NotRunning);
-        s.updates.installing = Some(s.now);
+        s.updates.installing = true;
     }),
     ("update-failed", |s| {
         scene(s, "update-available");

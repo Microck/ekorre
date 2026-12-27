@@ -393,12 +393,16 @@ impl Daemon {
         self.update = Update::Busy;
         let (connector, key) = (self.connector.clone(), self.updates.key.clone());
         let folder = self.state_dir.path().to_owned();
-        let prepared = on_the_road(self.road.subscribe(), async move |road| {
-            updates::prepare(&connector, &road, &key, installer, &folder).await
+        let downloaded = on_the_road(self.road.subscribe(), async move |road| {
+            updates::download(&connector, &road, &key, installer, &folder).await
         });
         let messages = self.channels.messages.clone();
         tokio::spawn(async move {
-            let result = prepared.await;
+            // A change of the connection ends the download, but not what comes after it.
+            let result = match downloaded.await {
+                Ok(package) => updates::unpack(installer, package).await,
+                Err(error) => Err(error),
+            };
             let _ = messages.send(Message::UpdatePrepared { result, reply });
         });
     }

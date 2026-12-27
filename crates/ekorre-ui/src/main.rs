@@ -43,6 +43,8 @@ const SMALLEST_WINDOW: (f32, f32) = (320.0, 480.0);
 /// machine without a GPU.
 const SMOKE_TEST: &str = "--smoke-test";
 const SMOKE_TIME: Duration = Duration::from_secs(2);
+/// Between looks at whether the daily check for an update is due.
+const UPDATE_LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
 
 fn main() {
     let is_smoke_test = std::env::args().any(|argument| argument == SMOKE_TEST);
@@ -93,6 +95,12 @@ fn main() {
             });
         } else {
             add_tray(&handle);
+            thread::spawn(move || {
+                loop {
+                    thread::sleep(UPDATE_LOOK_EVERY);
+                    handle.update(|state, _| state.pass_time());
+                }
+            });
         }
     });
     app.on_ready(move |_| {

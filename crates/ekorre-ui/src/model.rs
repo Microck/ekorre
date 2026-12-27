@@ -158,8 +158,10 @@ pub struct Updates {
     /// When the last check began, so that failures do not repeat all day either.
     last_check: Option<UnixMillis>,
     pub found: Found,
-    /// When the user started an update. This window then waits for the newer service and starts again.
-    pub installing: Option<UnixMillis>,
+    /// Whether the user started an update. This window then waits for the newer service and starts again.
+    pub installing: bool,
+    /// Since when the service has been gone during an update. The download before that may take long.
+    gone_since: Option<UnixMillis>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -299,7 +301,8 @@ impl State {
                     .get::<String>(LATEST_RELEASE)
                     .filter(|latest| is_newer(latest))
                     .map_or(Found::Unknown, Found::Newer),
-                installing: None,
+                installing: false,
+                gone_since: None,
             },
             prefs_file: prefs.path().map(Path::to_owned),
             now: SystemTime::now().into(),
@@ -363,7 +366,7 @@ impl State {
     pub fn banner(&self) -> Banner {
         match &self.daemon {
             Daemon::Starting => Banner::starting(),
-            Daemon::Offline(_) if self.updates.installing.is_some() => Banner::updating(),
+            Daemon::Offline(_) if self.updates.installing => Banner::updating(),
             Daemon::Offline(problem) => {
                 let banner = Banner::offline(problem, self.setup);
                 if self.is_setting_up() {
@@ -499,8 +502,10 @@ impl State {
                     self.notice.take_if(|notice| !notice.is_error);
                 }
                 self.setup.refresh();
-                if since(self.updates.installing, self.now) >= Some(INSTALL_LIMIT) {
-                    self.updates.installing = None;
+                if self.updates.installing {
+                    let gone_since = *self.updates.gone_since.get_or_insert(self.now);
+                    self.updates.installing =
+                        since(Some(gone_since), self.now).is_some_and(|gone| gone < INSTALL_LIMIT);
                 }
                 self.daemon = Daemon::Offline(problem);
             }
@@ -600,7 +605,7 @@ impl State {
             Event::InventoryChanged => {}
             Event::LeaseEnded { lease } => self.launches.retain(|(id, _, _)| *id != lease),
             // Another window may have started it.
-            Event::UpdateFailed { reason } if self.updates.installing.is_some() => {
+            Event::UpdateFailed { reason } if self.updates.installing => {
                 self.update_failed(&reason, tx);
             }
             Event::UpdateFailed { .. } => {}
@@ -772,8 +777,8 @@ impl State {
             && self.setup != Setup::MoveFirst
     }
 
-    /// Everything that the daemon says ends here, and it reports usage while traffic flows. So the
-    /// daily check needs no timer.
+    /// Everything that the daemon says ends here. An idle one says nothing for days, so `main` calls
+    /// [`Self::pass_time`] as well.
     fn check_when_due(&mut self) {
         // A clock that went back must not put the next check off.
         let is_due = since(self.updates.last_check, self.now)
@@ -781,6 +786,12 @@ impl State {
         if self.updates.is_automatic && is_due && self.can_check_for_update() {
             self.check_for_update();
         }
+    }
+
+    /// For the hours in which nothing else happens.
+    pub fn pass_time(&mut self) {
+        self.now = SystemTime::now().into();
+        self.check_when_due();
     }
 
     pub fn check_for_update(&mut self) {
@@ -812,7 +823,7 @@ impl State {
 
     pub fn update_status(&self) -> String {
         match &self.updates.found {
-            Found::Newer(version) if self.updates.installing.is_some() => format!(
+            Found::Newer(version) if self.updates.installing => format!(
                 "Downloading Ekorre {version}. Your internet pauses for a few seconds while it \
                  installs, and then Ekorre opens again."
             ),
@@ -831,22 +842,23 @@ impl State {
     }
 
     pub fn install_update(&mut self) {
-        if self.can_install_update() && self.updates.installing.is_none() {
+        if self.can_install_update() && !self.updates.installing {
             self.notice = None;
-            self.updates.installing = Some(SystemTime::now().into());
+            self.updates.installing = true;
+            self.updates.gone_since = None;
             self.start(Task::InstallUpdate, Service::install_update);
         }
     }
 
     fn update_failed(&mut self, reason: &str, tx: &mut Tx) {
-        self.updates.installing = None;
+        self.updates.installing = false;
         self.fail(format!("{} {reason}", failed(&Task::InstallUpdate)), tx);
     }
 
     /// A daemon is there again after the user started an update. The files of this program are new
     /// as well when the daemon is.
     fn finish_update(&mut self, tx: &mut Tx) {
-        if self.updates.installing.take().is_none() {
+        if !std::mem::take(&mut self.updates.installing) {
             return;
         }
         let is_newer = self

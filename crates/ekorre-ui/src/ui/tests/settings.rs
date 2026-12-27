@@ -216,6 +216,18 @@ fn updates_are_looked_for_once_a_day_and_never_during_a_block() {
     assert_eq!(window.state.notice, None);
 }
 
+/// Disconnected, the service can be silent for days.
+#[test]
+fn a_check_that_is_due_needs_no_news_from_the_service() {
+    let mut window = open("disconnected", NORMAL);
+    window.update(|state, _| state.pass_time());
+    assert!(window.state.is_busy(&Task::CheckForUpdate));
+    let reply = Ok(Reply::LatestRelease(env!("CARGO_PKG_VERSION").to_owned()));
+    apply(&mut window, Update::Reply(Task::CheckForUpdate, reply));
+    window.update(|state, _| state.pass_time());
+    assert!(!window.state.is_busy(&Task::CheckForUpdate));
+}
+
 #[test]
 fn update_checks_can_be_turned_off_and_started_by_hand() {
     let mut window = open("disconnected", NORMAL);
@@ -316,7 +328,7 @@ fn an_update_that_fails_says_so_and_can_be_tried_again() {
     let notice = window.state.notice.clone().unwrap();
     assert!(notice.is_error && notice.text.contains("The version from before"));
     assert!(window.take_shell_request().is_none());
-    assert_eq!(window.state.updates.installing, None);
+    assert!(!window.state.updates.installing);
 }
 
 /// Scoop and others look after their own files.

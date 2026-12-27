@@ -62,7 +62,13 @@ pub struct Installer {
     pub command: fn(ready: &Ready, user: &SessionUser) -> io::Result<Command>,
 }
 
-/// A release that was checked and waits for its installation.
+/// A package that was checked.
+pub struct Package {
+    pub version: String,
+    pub path: PathBuf,
+}
+
+/// A release that waits for its installation.
 pub struct Ready {
     pub version: String,
     pub package: PathBuf,
@@ -70,13 +76,13 @@ pub struct Ready {
 }
 
 /// Fetches the newest release and checks it.
-pub async fn prepare(
+pub async fn download(
     connector: &Connector,
     road: &Road,
     key: &str,
     installer: Installer,
     folder: &Path,
-) -> Result<Ready, IpcError> {
+) -> Result<Package, IpcError> {
     let unanswered = |error: io::Error| {
         warn!(kind = %error.kind(), "the download of an update failed");
         no_answer(road)
@@ -99,12 +105,12 @@ pub async fn prepare(
         failed("The update is not signed by Ekorre, so it was not installed.")
     })?;
 
-    let package = folder.join(installer.saved_as);
+    let path = folder.join(installer.saved_as);
     let unsaved = |error: io::Error| {
         warn!(kind = %error.kind(), "an update could not be saved");
         failed("The update could not be saved. Check that there is enough free disk space.")
     };
-    let file = tokio::fs::File::create(&package).await.map_err(unsaved)?;
+    let file = tokio::fs::File::create(&path).await.map_err(unsaved)?;
     let mut file = Hashed {
         file,
         hash: Context::new(&SHA256),
@@ -118,22 +124,28 @@ pub async fn prepare(
     drop(file.file);
     if hex(file.hash.finish().as_ref()) != expected {
         warn!("the checksum of an update is wrong");
-        let _ = fs::remove_file(&package);
+        let _ = fs::remove_file(&path);
         return Err(failed("The download was damaged. Try again."));
     }
-    let app = {
-        let package = package.clone();
-        let unpack = tokio::task::spawn_blocking(move || (installer.unpack)(&package));
-        unpack.await.map_err(io::Error::other).flatten()
-    };
-    let app = app.map_err(|error| {
-        warn!(%error, "an update could not be unpacked");
-        failed("The update could not be unpacked. Try again.")
-    })?;
+    Ok(Package { version, path })
+}
+
+/// Must run to its end, because a second one would use the same folder.
+pub async fn unpack(installer: Installer, package: Package) -> Result<Ready, IpcError> {
+    let Package { version, path } = package;
+    let from = path.clone();
+    let unpacked = tokio::task::spawn_blocking(move || (installer.unpack)(&from)).await;
+    let app = unpacked
+        .map_err(io::Error::other)
+        .flatten()
+        .map_err(|error| {
+            warn!(%error, "an update could not be unpacked");
+            failed("The update could not be unpacked. Try again.")
+        })?;
     info!(version, "an update is ready");
     Ok(Ready {
         version,
-        package,
+        package: path,
         app,
     })
 }
