@@ -94,30 +94,49 @@ impl Meter {
 pub(crate) struct Metered<S> {
     socket: S,
     meter: Meter,
-    cap_reached: Pin<Box<dyn Future<Output = ()> + Send + Sync>>,
+    cap_reached: Option<Pin<Box<dyn Future<Output = ()> + Send + Sync>>>,
+}
+
+fn wait_for_cap(meter: &Meter) -> Pin<Box<dyn Future<Output = ()> + Send + Sync>> {
+    let mut capped = meter.capped();
+    Box::pin(async move {
+        // The meter in this struct keeps the sender alive, so this cannot fail.
+        let _ = capped.wait_for(|capped| *capped).await;
+    })
 }
 
 impl<S> Metered<S> {
     pub(crate) fn new(socket: S, meter: Meter) -> Self {
-        let mut capped = meter.capped();
+        let cap_reached = Some(wait_for_cap(&meter));
         Self {
             socket,
             meter,
-            cap_reached: Box::pin(async move {
-                // The meter in this struct keeps the sender alive, so this cannot fail.
-                let _ = capped.wait_for(|capped| *capped).await;
-            }),
+            cap_reached,
         }
     }
 
-    /// Registers the task to be woken at the cap.
+    /// Registers the task to be woken at the cap without ever re-polling a completed future.
     fn check_cap(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
-        // The flag comes first, because a finished future must not be polled again.
-        if self.meter.is_capped() || self.cap_reached.as_mut().poll(cx).is_ready() {
-            Err(io::Error::other(UpstreamFailure::DataCapReached))
-        } else {
-            Ok(())
+        if self.meter.is_capped() {
+            self.cap_reached = None;
+            return Err(io::Error::other(UpstreamFailure::DataCapReached));
         }
+        let future = self
+            .cap_reached
+            .get_or_insert_with(|| wait_for_cap(&self.meter));
+        if future.as_mut().poll(cx).is_ready() {
+            self.cap_reached = None;
+            if self.meter.is_capped() {
+                return Err(io::Error::other(UpstreamFailure::DataCapReached));
+            }
+            // The cap was hit and then lifted before this poll; re-arm for any future cap.
+            let rearmed = self.cap_reached.insert(wait_for_cap(&self.meter));
+            if rearmed.as_mut().poll(cx).is_ready() {
+                self.cap_reached = None;
+                return Err(io::Error::other(UpstreamFailure::DataCapReached));
+            }
+        }
+        Ok(())
     }
 }
 

@@ -77,10 +77,9 @@ pub(super) async fn watch_rules(expected: Arc<AtomicBool>, events: Sender<Platfo
 
 /// Returns when `nft` ends.
 async fn follow_rules(expected: &AtomicBool, events: &Sender<PlatformEvent>) -> io::Result<()> {
-    // Not `monitor destroy tables`: nft 1.1.6 refuses that as a syntax error, and then only the slow
-    // retry above would notice lost rules.
+    // Plain `nft monitor` watches table, chain, rule, and ruleset flush events across nft 1.0–1.1.
     let mut monitor = Command::new("nft")
-        .args(["monitor", "tables"])
+        .args(["monitor"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -90,8 +89,14 @@ async fn follow_rules(expected: &AtomicBool, events: &Sender<PlatformEvent>) -> 
     let mut lines = BufReader::new(output).lines();
     while let Some(line) = lines.next_line().await? {
         // The daemon deletes its own table too, to replace it in the same transaction. After a
-        // moment only a table that someone else deleted is still missing.
-        if line.contains("delete table inet ekorre") {
+        // moment only rules that someone else deleted or flushed are still missing.
+        let tampered = line.contains("delete table inet ekorre")
+            || line.contains("flush ruleset")
+            || line.contains("flush table inet ekorre")
+            || line.contains("delete chain inet ekorre")
+            || line.contains("flush chain inet ekorre")
+            || line.contains("delete rule inet ekorre");
+        if tampered {
             sleep(QUIET).await;
             report_lost_rules(expected, events).await;
         }

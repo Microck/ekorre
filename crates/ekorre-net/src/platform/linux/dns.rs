@@ -3,7 +3,7 @@
 use std::{
     fs, io,
     net::IpAddr,
-    os::unix::fs::symlink,
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
 };
 
@@ -55,10 +55,15 @@ impl Dns {
         let ours = format!("{HEADER}nameserver {}\n", super::TUNNEL_GATEWAY4);
         if link.is_some() {
             // Writing through the link would change a file of another program.
-            replace(|temporary| fs::write(temporary, &ours))
+            replace(|temporary| {
+                fs::write(temporary, &ours)?;
+                fs::set_permissions(temporary, fs::Permissions::from_mode(0o644))
+            })
         } else {
             // In place, because in a container the file can be a mount, which cannot be renamed.
-            fs::write(RESOLV_CONF, ours)
+            fs::write(RESOLV_CONF, ours)?;
+            let _ = fs::set_permissions(RESOLV_CONF, fs::Permissions::from_mode(0o644));
+            Ok(())
         }
     }
 
@@ -117,11 +122,17 @@ async fn ask_resolved(interface: i32) -> zbus::Result<()> {
     resolved.set_link_domains(interface, &[(".", true)]).await
 }
 
+fn nameserver_entry(line: &str) -> Option<&str> {
+    let without_comment = line.split(['#', ';']).next().unwrap_or("");
+    let mut parts = without_comment.split_ascii_whitespace();
+    (parts.next() == Some("nameserver")).then(|| parts.next())?
+}
+
 fn uses_stub(resolv_conf: &str) -> bool {
     resolv_conf
         .lines()
-        .filter_map(|line| line.strip_prefix("nameserver"))
-        .any(|server| STUB.contains(&server.trim()))
+        .filter_map(nameserver_entry)
+        .any(|server| STUB.contains(&server))
 }
 
 /// Leaves out loopback. A resolver on this machine would need the network itself, and the firewall
@@ -129,8 +140,8 @@ fn uses_stub(resolv_conf: &str) -> bool {
 fn name_servers(resolv_conf: &str) -> Vec<IpAddr> {
     let parsed = resolv_conf
         .lines()
-        .filter_map(|line| line.strip_prefix("nameserver"))
-        .filter_map(|server| server.trim().parse::<IpAddr>().ok());
+        .filter_map(nameserver_entry)
+        .filter_map(|server| server.parse::<IpAddr>().ok());
     crate::platform::common::network_resolvers(parsed)
 }
 
@@ -140,11 +151,11 @@ mod tests {
 
     #[test]
     fn reads_the_servers_of_the_network() {
-        let file = "# generated\nnameserver 127.0.0.1\nnameserver 192.168.1.1\n\
-                    nameserver\t2001:db8::53\nnameserver 10.255.77.1\nsearch lan\n";
+        let file = "# generated\nnameserver 127.0.0.1\n  nameserver 192.168.1.1 # primary\n\
+                    nameserver\t2001:db8::53 ; secondary\nnameserverfoo 8.8.8.8\n                    nameserver 10.255.77.1\nsearch lan\n";
         let expected: [IpAddr; 2] = ["192.168.1.1", "2001:db8::53"].map(|ip| ip.parse().unwrap());
         assert_eq!(name_servers(file), expected);
         assert!(!uses_stub(file));
-        assert!(uses_stub("nameserver 127.0.0.53\noptions edns0\n"));
+        assert!(uses_stub("  nameserver 127.0.0.53 # stub\noptions edns0\n"));
     }
 }

@@ -318,3 +318,14 @@ async fn a_slow_destination_differs_from_a_silent_proxy() {
     let timeout = Some(proxy_error(UpstreamFailure::Timeout));
     assert_eq!((tcp.err(), udp.err()), (timeout.clone(), timeout));
 }
+
+#[tokio::test]
+async fn target_named_rejects_port_zero_and_socks4_rejects_sentinel_ipv4() {
+    assert_eq!(ekorre_net::Target::named("example.com", 0), None);
+    let proxy = TestProxy::start(ProxyKind::Socks4, None).await;
+    let sentinel = ekorre_net::Target::Ip("0.0.0.1:443".parse().unwrap());
+    assert_eq!(
+        failure(&proxy.upstream(), &sentinel).await,
+        target_error(UpstreamFailure::TargetRefused)
+    );
+}

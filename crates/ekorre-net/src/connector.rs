@@ -45,6 +45,9 @@ impl Target {
     /// `None` when the text is no host name. A name from a client reaches the proxy inside an HTTP
     /// request or a SOCKS message, so a line break or a long name must not get through.
     pub fn named(host: &str, port: u16) -> Option<Self> {
+        if port == 0 {
+            return None;
+        }
         if let Ok(ip) = host.parse::<IpAddr>() {
             return Some(Self::Ip(SocketAddr::new(ip, port)));
         }
@@ -217,10 +220,12 @@ impl Connector {
             .await
             .unwrap_or(Err(unsupported()))?;
         let relay = match bound {
-            Target::Ip(relay) if relay.ip().is_unspecified() || relay.ip() == proxy => {
+            Target::Ip(relay)
+                if relay.port() != 0 && (relay.ip().is_unspecified() || relay.ip() == proxy) =>
+            {
                 SocketAddr::new(proxy, relay.port())
             }
-            // The firewall admits only the proxy itself.
+            // The firewall admits only a real port on the proxy itself.
             _ => return Err(unsupported()),
         };
         let socket = self
@@ -251,8 +256,19 @@ impl Connector {
             let transport = if via.scheme == Scheme::Https {
                 let name = ServerName::try_from(via.host.clone())
                     .map_err(|_| UpstreamFailure::TlsFailed)?;
-                let stream = self.0.tls.connect(name, socket).await;
-                Transport::Tls(Box::new(stream.map_err(|_| UpstreamFailure::TlsFailed)?))
+                let stream = self.0.tls.connect(name, socket).await.map_err(|error| {
+                    let capped = error
+                        .get_ref()
+                        .and_then(|inner| inner.downcast_ref::<UpstreamFailure>())
+                        == Some(&UpstreamFailure::DataCapReached)
+                        || self.0.meter.is_capped();
+                    if capped {
+                        UpstreamFailure::DataCapReached
+                    } else {
+                        UpstreamFailure::TlsFailed
+                    }
+                })?;
+                Transport::Tls(Box::new(stream))
             } else {
                 Transport::Plain(socket)
             };
@@ -325,15 +341,26 @@ impl ProxiedUdp {
     /// Waits for the next SOCKS5 datagram. Fails when the proxy ends the relay and at the data cap.
     /// Dropping the future loses nothing.
     pub async fn receive_frame(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.meter.is_capped() {
+            return Err(io::Error::other(UpstreamFailure::DataCapReached));
+        }
         let mut unexpected = [0; 1];
+        let mut capped = self.meter.capped();
         tokio::select! {
-            received = self.socket.recv(buffer) => {
-                let length = received?;
-                self.meter.add(ekorre_core::ByteCount { up: 0, down: length as u64 });
-                Ok(length)
+            biased;
+            _ = capped.wait_for(|reached| *reached) => {
+                Err(io::Error::other(UpstreamFailure::DataCapReached))
             }
             ended = self.control.read(&mut unexpected) => {
                 Err(ended.err().unwrap_or(io::ErrorKind::UnexpectedEof.into()))
+            }
+            received = self.socket.recv(buffer) => {
+                if self.meter.is_capped() {
+                    return Err(io::Error::other(UpstreamFailure::DataCapReached));
+                }
+                let length = received?;
+                self.meter.add(ekorre_core::ByteCount { up: 0, down: length as u64 });
+                Ok(length)
             }
         }
     }

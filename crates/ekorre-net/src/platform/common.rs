@@ -32,7 +32,7 @@ pub(super) fn network_resolvers(servers: impl IntoIterator<Item = IpAddr>) -> Ve
     let mut usable = Vec::new();
     let mut saw_loopback = false;
     for ip in servers {
-        if ip == IpAddr::V4(TUNNEL_GATEWAY4) || is_ipv6_link_local(ip) {
+        if ip == IpAddr::V4(TUNNEL_GATEWAY4) || ip.is_unspecified() || is_ipv6_link_local(ip) {
             continue;
         }
         if ip.is_loopback() {
@@ -294,7 +294,12 @@ destination: 10.50.0.5
             Vec::<IpAddr>::new()
         );
         assert_eq!(
-            network_resolvers([IpAddr::V4(TUNNEL_GATEWAY4), link_local]),
+            network_resolvers([
+                IpAddr::V4(TUNNEL_GATEWAY4),
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+                link_local,
+            ]),
             Vec::<IpAddr>::new()
         );
     }

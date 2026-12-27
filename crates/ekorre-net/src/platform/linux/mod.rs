@@ -63,9 +63,18 @@ impl Linux {
 
 impl PlatformNetwork for Linux {
     async fn apply_firewall(&self, policy: &FirewallPolicy) -> Result<(), PlatformError> {
-        firewall::load(&firewall::ruleset(policy, &self.system_resolvers())).await?;
-        self.expects_rules
-            .store(*policy != FirewallPolicy::Open, Ordering::SeqCst);
+        let expects = *policy != FirewallPolicy::Open;
+        let previous = self.expects_rules.load(Ordering::SeqCst);
+        if !expects {
+            // Clear before removing the table so `watch_rules` does not race a normal disconnect.
+            self.expects_rules.store(false, Ordering::SeqCst);
+        }
+        let rules = firewall::ruleset(policy, &self.system_resolvers())?;
+        if let Err(error) = firewall::load(&rules).await {
+            self.expects_rules.store(previous, Ordering::SeqCst);
+            return Err(error);
+        }
+        self.expects_rules.store(expects, Ordering::SeqCst);
         Ok(())
     }
 
@@ -75,7 +84,7 @@ impl PlatformNetwork for Linux {
 
     async fn set_boot_block(&self, enabled: bool, lan: bool) -> Result<(), PlatformError> {
         let changed = if enabled {
-            let rules = firewall::ruleset(&FirewallPolicy::block(lan), &[]);
+            let rules = firewall::ruleset(&FirewallPolicy::block(lan), &[])?;
             write_private_file(&self.boot_rules, rules.as_bytes())
         } else {
             match fs::remove_file(&self.boot_rules) {

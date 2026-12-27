@@ -110,3 +110,22 @@ async fn the_cap_ends_a_datagram_relay() {
         .await
         .unwrap_err();
 }
+
+#[tokio::test]
+async fn raising_the_cap_does_not_panic_on_an_already_capped_stream() {
+    let proxy = TestProxy::start(ProxyKind::Http, None).await;
+    proxy.route("echo.test:7", echo_server().await);
+    let connector = connector();
+    let via = proxy.upstream();
+    let target = name("echo.test", 7);
+
+    let mut stream = connector.connect(&via, &target).await.unwrap();
+    assert_echo(&mut stream, "hello").await;
+    // Lower cap below current usage so the stream hits DataCapReached.
+    connector.meter().set_cap(Some(1));
+    let err = stream.read(&mut [0; 8]).await.unwrap_err();
+    assert_eq!(err.to_string(), "the monthly data cap is reached");
+    // Lift the cap; polling the existing stream again must not panic.
+    connector.meter().set_cap(Some(1_000_000));
+    assert_echo(&mut stream, "after-raise").await;
+}

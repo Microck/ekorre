@@ -152,13 +152,13 @@ impl Dialer {
                 self.ask(server, &name, RecordType::A),
                 self.ask(server, &name, RecordType::AAAA),
             );
-            let answered = v4.is_ok() || v6.is_ok();
+            let both_answered = v4.is_ok() && v6.is_ok();
             let addresses: Vec<IpAddr> = [v4, v6].into_iter().flatten().flatten().collect();
             if !addresses.is_empty() {
                 return Some(addresses);
             }
-            if answered {
-                // The name has no address. Another resolver would say the same.
+            if both_answered {
+                // Both A and AAAA succeeded with no addresses. Another resolver would say the same.
                 return None;
             }
         }
@@ -250,7 +250,12 @@ impl Dialer {
 
 /// Literal addresses, and `localhost`, which RFC 6761 keeps away from DNS.
 fn without_lookup(host: &str) -> Option<Vec<IpAddr>> {
-    if host == "localhost" || host.ends_with(".localhost") {
+    let trimmed = host.strip_suffix('.').unwrap_or(host);
+    let is_localhost = trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed.rsplit_once('.').is_some_and(|(prefix, suffix)| {
+            !prefix.is_empty() && suffix.eq_ignore_ascii_case("localhost")
+        });
+    if is_localhost {
         return Some(vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]);
     }
     host.parse().ok().map(|address| vec![address])
@@ -260,4 +265,25 @@ fn answers(reply: &Message, request: &Message) -> bool {
     reply.metadata.message_type == MessageType::Response
         && reply.metadata.id == request.metadata.id
         && reply.queries == request.queries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_lookup_handles_uppercase_and_trailing_dot_localhost() {
+        let expected = Some(vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]);
+        for host in [
+            "localhost",
+            "LOCALHOST",
+            "localhost.",
+            "LOCALHOST.",
+            "sub.LOCALHOST.",
+        ] {
+            assert_eq!(without_lookup(host), expected, "{host}");
+        }
+        assert_eq!(without_lookup(".localhost"), None);
+        assert_eq!(without_lookup("localhost.example.com"), None);
+    }
 }

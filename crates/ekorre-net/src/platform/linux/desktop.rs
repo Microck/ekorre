@@ -284,10 +284,32 @@ impl Session {
             )
             .env_remove("XDG_CONFIG_HOME")
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            // Changing the user also drops the extra groups of the daemon.
-            .uid(self.uid)
-            .gid(self.gid);
+            .stderr(Stdio::null());
+        let (uid, gid) = (self.uid, self.gid);
+        // SAFETY: `geteuid`, `setgroups`, `setgid`, and `setuid` are async-signal-safe and run
+        // in the child right after `fork` so root's supplementary groups are cleared before
+        // `setuid` drops `CAP_SETGID`.
+        #[allow(unsafe_code)]
+        unsafe {
+            command.pre_exec(move || {
+                unsafe extern "C" {
+                    fn geteuid() -> u32;
+                    fn setgroups(size: usize, list: *const u32) -> i32;
+                    fn setgid(gid: u32) -> i32;
+                    fn setuid(uid: u32) -> i32;
+                }
+                if geteuid() == 0 && (uid != 0 || gid != 0) && setgroups(0, std::ptr::null()) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if setgid(gid) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if setuid(uid) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         output_of(&mut command).await
     }
 }

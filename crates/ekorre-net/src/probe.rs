@@ -79,7 +79,12 @@ impl Connector {
                 scope: Scope::Target,
             }) => {
                 report.tcp = outcome(self.connect(via, &Target::Ip(ADDRESS_TARGET)).await);
-                report.remote_dns = Check::Failed { failure };
+                if matches!(service, Target::Domain(..)) {
+                    report.remote_dns = Check::Failed { failure };
+                }
+                if !matches!(report.tcp, Check::Works) {
+                    return report;
+                }
             }
         }
         let (udp, ports, exit) = tokio::join!(
@@ -136,9 +141,20 @@ impl Connector {
         };
         match timeout(UDP_LIMIT, exchange).await {
             Ok(Ok(_)) => Check::Works,
-            Ok(Err(_)) => Check::Failed {
-                failure: UpstreamFailure::UdpUnsupported,
-            },
+            Ok(Err(error)) => {
+                let capped = error
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<UpstreamFailure>())
+                    == Some(&UpstreamFailure::DataCapReached)
+                    || self.meter().is_capped();
+                Check::Failed {
+                    failure: if capped {
+                        UpstreamFailure::DataCapReached
+                    } else {
+                        UpstreamFailure::UdpUnsupported
+                    },
+                }
+            }
             Err(_) => Check::Failed {
                 failure: UpstreamFailure::Timeout,
             },

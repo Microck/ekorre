@@ -54,23 +54,53 @@ pub(super) async fn load(ruleset: &str) -> Result<(), PlatformError> {
 }
 
 pub(super) async fn is_loaded() -> bool {
-    Command::new("nft")
-        .args(["list", "table", "inet", "ekorre"])
+    let Ok(output) = Command::new("nft")
+        .args(["list", "chain", "inet", "ekorre", "output"])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .status()
+        .output()
         .await
-        .is_ok_and(|status| status.success())
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    // An empty or flushed table/chain has no policy drop or final prohibit rule.
+    text.contains("policy drop") && text.contains("admin-prohibited")
+}
+
+fn is_valid_interface(name: &str) -> bool {
+    (1..=15).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
 /// The complete table for a policy. It starts by deleting the old one, which makes the change
 /// atomic. The first line creates the table, because deleting a missing one is an error.
-pub(super) fn ruleset(policy: &FirewallPolicy, resolvers: &[IpAddr]) -> String {
+pub(super) fn ruleset(
+    policy: &FirewallPolicy,
+    resolvers: &[IpAddr],
+) -> Result<String, PlatformError> {
     let mut text = "add table inet ekorre\ndelete table inet ekorre\n".to_owned();
     let rules = plan(policy, resolvers);
     if rules.is_empty() {
-        return text;
+        return Ok(text);
+    }
+    let tunnel_interface = match policy {
+        FirewallPolicy::Tunnel { interface, .. } => Some(interface.as_str()),
+        FirewallPolicy::Block { tunnel, .. } => tunnel.as_deref(),
+        FirewallPolicy::Open | FirewallPolicy::SignIn => None,
+    };
+    if let Some(interface) = tunnel_interface
+        && !is_valid_interface(interface)
+    {
+        return Err(PlatformError::Failed(
+            "invalid tunnel interface name for nftables".to_owned(),
+        ));
     }
     let forward = match policy {
         FirewallPolicy::Tunnel { interface, .. } => vec![
@@ -89,7 +119,7 @@ pub(super) fn ruleset(policy: &FirewallPolicy, resolvers: &[IpAddr]) -> String {
     // Containers and virtual machines.
     write_chain(&mut text, "forward", &forward);
     text += "}\n";
-    text
+    Ok(text)
 }
 
 /// A rule that names addresses takes one line for each address family.
@@ -108,9 +138,14 @@ fn lines(rule: &Rule) -> Vec<String> {
         Verdict::Refuse => "reject with icmpx port-unreachable",
         Verdict::Prohibit => "reject with icmpx admin-prohibited",
     };
-    let destinations = match set_name(&rule.to) {
-        None => vec![String::new()],
-        Some(set) => vec![format!("ip daddr @{set}4"), format!("ip6 daddr @{set}6")],
+    let destinations = match &rule.to {
+        Remote::Anywhere => vec![String::new()],
+        Remote::DhcpV4 => vec!["ip daddr @dhcp4".to_owned()],
+        Remote::DhcpV6 => vec!["ip6 daddr @dhcp6".to_owned()],
+        other => match set_name(other) {
+            None => vec![String::new()],
+            Some(set) => vec![format!("ip daddr @{set}4"), format!("ip6 daddr @{set}6")],
+        },
     };
     let traffic = spell(rule.traffic);
     destinations
@@ -160,13 +195,14 @@ fn one_or_set(values: &[String]) -> String {
     }
 }
 
-/// Each list of addresses is two sets in the table, one for each address family.
+/// Each list of addresses is one or two sets in the table, by address family.
 fn set_name(remote: &Remote) -> Option<&'static str> {
     match remote {
         Remote::Anywhere => None,
         Remote::Proxies(_) => Some("upstream"),
         Remote::Resolvers(_) => Some("resolver"),
         Remote::Lan => Some("lan"),
+        Remote::DhcpV4 | Remote::DhcpV6 => Some("dhcp"),
     }
 }
 
@@ -180,12 +216,18 @@ fn write_sets(text: &mut String, remote: &Remote) {
         .partition(|(ip, _)| ip.is_ipv4());
     // A network covers a range of addresses, and a set takes those only with this flag.
     let flags = match remote {
-        Remote::Lan => " flags interval;",
+        Remote::Lan | Remote::DhcpV4 | Remote::DhcpV6 => " flags interval;",
         _ => "",
     };
-    for (family, kind, networks) in [("4", "ipv4_addr", v4), ("6", "ipv6_addr", v6)] {
+    let families = match remote {
+        Remote::DhcpV4 => vec![("4", "ipv4_addr", v4)],
+        Remote::DhcpV6 => vec![("6", "ipv6_addr", v6)],
+        _ => vec![("4", "ipv4_addr", v4), ("6", "ipv6_addr", v6)],
+    };
+    for (family, kind, networks) in families {
         let elements: Vec<String> = networks
-            .into_iter()
+            .iter()
+            .copied()
             .map(|(ip, prefix)| {
                 if prefix == host_prefix(ip) {
                     ip.to_string()
@@ -241,6 +283,8 @@ table inet ekorre {
   set upstream6 { type ipv6_addr; }
   set resolver4 { type ipv4_addr; elements = { 192.168.1.1 } }
   set resolver6 { type ipv6_addr; }
+  set dhcp4 { type ipv4_addr; flags interval; elements = { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 255.255.255.255 } }
+  set dhcp6 { type ipv6_addr; flags interval; elements = { fe80::/10, ff02::1:2 } }
   set lan4 { type ipv4_addr; flags interval; elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 } }
   set lan6 { type ipv6_addr; flags interval; elements = { fe80::/10, fc00::/7, ff02::/16 } }
   chain output {
@@ -254,8 +298,8 @@ table inet ekorre {
     oifname "ekorre0" meta l4proto udp th dport 53 accept
     oifname "ekorre0" meta l4proto udp reject with icmpx port-unreachable
     oifname "ekorre0" accept
-    udp sport 68 udp dport 67 accept
-    udp sport 546 udp dport 547 accept
+    ip daddr @dhcp4 udp sport 68 udp dport 67 accept
+    ip6 daddr @dhcp6 udp sport 546 udp dport 547 accept
     icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
     meta l4proto { tcp, udp } th dport { 53, 853 } reject with icmpx admin-prohibited
     ip daddr @lan4 accept
@@ -270,7 +314,7 @@ table inet ekorre {
 }
 "#;
         assert_eq!(
-            ruleset(&policy, &["192.168.1.1".parse().unwrap()]),
+            ruleset(&policy, &["192.168.1.1".parse().unwrap()]).unwrap(),
             expected
         );
     }
@@ -279,6 +323,19 @@ table inet ekorre {
     #[test]
     fn an_open_policy_leaves_no_table() {
         let expected = "add table inet ekorre\ndelete table inet ekorre\n";
-        assert_eq!(ruleset(&FirewallPolicy::Open, &[]), expected);
+        assert_eq!(ruleset(&FirewallPolicy::Open, &[]).unwrap(), expected);
+    }
+
+    #[test]
+    fn rejects_unsafe_tunnel_interface_names() {
+        for bad in ["", "ekorre0\" accept", "ek\n0", "ek 0", "0123456789abcdef"] {
+            let policy = FirewallPolicy::Tunnel {
+                interface: bad.into(),
+                upstreams: vec![],
+                lan: false,
+                allow_udp: false,
+            };
+            assert!(ruleset(&policy, &[]).is_err(), "{bad:?}");
+        }
     }
 }
