@@ -238,6 +238,9 @@ impl<P: PlatformNetwork> Network<P> {
                 },
                 () = tunnel_ended(&mut self.open) => {
                     self.close().await;
+                    // Switch out of `FirewallPolicy::Tunnel` before reporting so no stale tunnel
+                    // interface rule stays loaded.
+                    self.assume(Posture::Block).await;
                     self.tunnel_failed("the tunnel device stopped".to_owned());
                 }
                 _ = restore.tick(), if self.unrestored.is_some() => self.restore_desktop().await,
@@ -289,6 +292,9 @@ impl<P: PlatformNetwork> Network<P> {
                 }
                 if mode == Mode::SystemProxy || self.assume(Posture::Tunnel { allow_udp }).await {
                     self.answer(Input::TunnelReady { attempt });
+                } else {
+                    // Applying the tunnel firewall failed; tear down the newly opened TUN/DNS.
+                    self.close().await;
                 }
             }
             Command::CloseTunnel => {

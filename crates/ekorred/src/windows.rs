@@ -124,6 +124,12 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
 pub(crate) fn pipe_access(users: &[UserId]) -> io::Result<SecurityDescriptor> {
     let mut access = "D:P(A;;GA;;;SY)(A;;GA;;;BA)".to_owned();
     for user in users {
+        if !ekorre_net::is_valid_windows_sid(user) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid Windows user SID in access list",
+            ));
+        }
         write!(access, "(A;;GRGW;;;{user})").expect("a string takes any text");
     }
     let access = wide(&access);

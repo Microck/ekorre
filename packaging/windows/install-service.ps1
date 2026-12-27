@@ -22,7 +22,7 @@ Stops the service and removes its rules, routes and settings. Keeps the configur
 [CmdletBinding()]
 param(
     [string] $Program,
-    [ValidatePattern('^S-1-[0-9-]+$')]
+    [ValidatePattern('^S-1-(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*)){1,15}$')]
     [string] $UserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value,
     [switch] $KeepUsers,
     [switch] $Uninstall
@@ -69,6 +69,14 @@ $Program = (Resolve-Path -LiteralPath $Program).Path
 if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
     Stop-Service -Name $ServiceName -Force
     Invoke-Checked 'sc.exe' @('delete', $ServiceName)
+    # sc.exe delete marks the service asynchronously; wait for SCM to clear it before New-Service.
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
+        if ([DateTime]::UtcNow -ge $deadline) {
+            throw "Timed out waiting for Windows to remove the previous $ServiceName service."
+        }
+        Start-Sleep -Milliseconds 250
+    }
 }
 if ($Uninstall) {
     # The filters survive the service on purpose, so this has to be the last step.
@@ -129,6 +137,7 @@ if (Get-ChildItem -LiteralPath $state -Force) {
 
 # The service reads the list when it starts, so this comes first.
 if (-not $KeepUsers) {
+    $null = [Security.Principal.SecurityIdentifier]::new($UserSid)
     Invoke-Checked $Program @('authorize', $UserSid)
 }
 

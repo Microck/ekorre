@@ -214,10 +214,14 @@ async fn serve(stream: Stream, context: Arc<Context>, place: OwnedSemaphorePermi
         user,
         context: &context,
     };
+    const WRITE_LIMIT: Duration = Duration::from_secs(10);
     let write = async {
         let mut writer = &stream;
         while let Some(line) = unsent.recv().await {
-            if writer.write_all(&line).await.is_err() {
+            if !matches!(
+                timeout(WRITE_LIMIT, writer.write_all(&line)).await,
+                Ok(Ok(()))
+            ) {
                 return;
             }
         }

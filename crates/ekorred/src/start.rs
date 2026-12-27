@@ -154,7 +154,8 @@ async fn block_first(platform: &impl PlatformNetwork, state_dir: &StateDir) -> F
 }
 
 /// Removes what a daemon left behind that did not stop in order. The block is in place, so DNS that
-/// works again cannot leak. Returns the user whose desktop could not be restored yet.
+/// works again cannot leak. Always attempts desktop proxy restore even if `access.json` is empty,
+/// because platform restore reads `system-proxy.json` directly.
 async fn undo_last_run(
     platform: &impl PlatformNetwork,
     user: Option<&SessionUser>,
@@ -162,11 +163,13 @@ async fn undo_last_run(
     if let Err(error) = platform.close_tunnel().await {
         warn!(detail = %error, "could not restore the network settings");
     }
-    let user = user?;
-    let error = platform.set_system_proxy(user, None).await.err()?;
+    let restore_user = user
+        .cloned()
+        .unwrap_or_else(|| SessionUser(Default::default()));
+    let error = platform.set_system_proxy(&restore_user, None).await.err()?;
     // Usual after a reboot, because nobody has logged in yet. The network task tries again.
     warn!(detail = %error, "could not restore the desktop proxy yet");
-    Some(user.clone())
+    Some(restore_user)
 }
 
 fn count_usage(state_dir: &StateDir, cap: Option<u64>) -> Meter {
