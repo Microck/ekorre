@@ -233,6 +233,11 @@ impl Service {
         spawn("ekorre-undo", setup::restore_app);
     }
 
+    /// The service and this app belong together, so nobody needs the app from before an update.
+    pub fn finish_update(&self) {
+        spawn("ekorre-tidy", setup::forget_old_app);
+    }
+
     pub fn pick_window(&self, owner: std::sync::Weak<()>) {
         self.reply_with(Task::PickWindow, move |_| {
             crate::window_picker::pick(owner)

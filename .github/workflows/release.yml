@@ -268,7 +268,7 @@ jobs:
           $lock = [IO.File]::Open("$folder\LICENSE", 'Open', 'Read', 'None')
           $code = Update-Ekorre
           $lock.Close()
-          if ($state -eq 'Running' -or $code -eq 0) { throw "the broken update ended with $state, $code" }
+          if ($state -eq 'Running' -or $code -ne 3) { throw "the broken update ended with $state, $code" }
           (Get-Service Ekorre).WaitForStatus('Running', '00:00:20')
           & $mark status
           if ($LASTEXITCODE -ne 0) { throw 'the service does not answer after the broken update' }

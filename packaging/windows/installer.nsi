@@ -55,8 +55,10 @@ Var FilesFailed
   Rename "$INSTDIR\${File}" "$Previous\${File}"
 !macroend
 !macro PutBack File
-  Delete "$INSTDIR\${File}"
-  Rename "$Previous\${File}" "$INSTDIR\${File}"
+  ${If} ${FileExists} "$Previous\${File}"
+    Delete "$INSTDIR\${File}"
+    Rename "$Previous\${File}" "$INSTDIR\${File}"
+  ${EndIf}
 !macroend
 
 ; What an earlier update left, because a program still ran from there.
@@ -155,9 +157,25 @@ Section "Ekorre"
   ${If} $0 != "0"
   ${AndIf} $IsUpdate == 1
     ; The version from before works, and the user may have no network without a service.
-    !insertmacro ForEachProgram PutBack
-    nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install-service.ps1" -KeepUsers'
-    Pop $1
+    ; A virus scanner can hold the new files for a moment, so this gets three tries.
+    StrCpy $2 0
+    ${Do}
+      IntOp $2 $2 + 1
+      !insertmacro ForEachProgram PutBack
+      nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install-service.ps1" -KeepUsers'
+      Pop $1
+      ${If} $1 == "0"
+        ${Break}
+      ${EndIf}
+      Sleep 3000
+    ${LoopUntil} $2 >= 3
+    ; 3 means that the version from before works again, and 4 that someone has to install Ekorre anew.
+    ${If} $1 == "0"
+      SetErrorLevel 3
+    ${Else}
+      SetErrorLevel 4
+    ${EndIf}
+    Quit
   ${EndIf}
   ; Without the service the window can do nothing, so this must not look like a success.
   ${If} $0 != "0"

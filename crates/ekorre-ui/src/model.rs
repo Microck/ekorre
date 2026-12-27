@@ -53,7 +53,7 @@ const LATEST_RELEASE: &str = "latest_release";
 /// The page of one release follows, such as "0.1.2".
 const RELEASE_PAGE: &str = "https://github.com/Microck/ekorre/releases/tag/v";
 const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
-/// After this long without a service, the installation counts as failed.
+/// After this long without a service, the window says so. The update can still end well.
 const INSTALL_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 pub enum Daemon {
@@ -160,7 +160,7 @@ pub struct Updates {
     pub found: Found,
     /// Whether the user started an update. This window then waits for the newer service and starts again.
     pub installing: bool,
-    /// Since when the service has been gone during an update. The download before that may take long.
+    /// Since when the service has been gone. The download before that may take long.
     gone_since: Option<UnixMillis>,
 }
 
@@ -366,7 +366,7 @@ impl State {
     pub fn banner(&self) -> Banner {
         match &self.daemon {
             Daemon::Starting => Banner::starting(),
-            Daemon::Offline(_) if self.updates.installing => Banner::updating(),
+            Daemon::Offline(_) if self.is_updating() => Banner::updating(),
             Daemon::Offline(problem) => {
                 let banner = Banner::offline(problem, self.setup);
                 if self.is_setting_up() {
@@ -488,6 +488,7 @@ impl State {
                 self.daemon = Daemon::Online(snapshot);
                 self.load_settings(None);
                 self.note_country();
+                self.updates.gone_since = None;
                 self.finish_update(tx);
             }
             Update::Offline(problem) => {
@@ -502,11 +503,7 @@ impl State {
                     self.notice.take_if(|notice| !notice.is_error);
                 }
                 self.setup.refresh();
-                if self.updates.installing {
-                    let gone_since = *self.updates.gone_since.get_or_insert(self.now);
-                    self.updates.installing =
-                        since(Some(gone_since), self.now).is_some_and(|gone| gone < INSTALL_LIMIT);
-                }
+                self.updates.gone_since.get_or_insert(self.now);
                 self.daemon = Daemon::Offline(problem);
             }
             Update::Event(event) => self.hear(event, tx),
@@ -775,6 +772,8 @@ impl State {
     pub fn can_install_update(&self) -> bool {
         self.online().is_some_and(|online| online.installs_updates)
             && self.setup != Setup::MoveFirst
+            // The archive of macOS has no app that this window could replace.
+            && !(cfg!(target_os = "macos") && self.setup == Setup::Elsewhere)
     }
 
     /// Everything that the daemon says ends here. An idle one says nothing for days, so `main` calls
@@ -845,9 +844,14 @@ impl State {
         if self.can_install_update() && !self.updates.installing {
             self.notice = None;
             self.updates.installing = true;
-            self.updates.gone_since = None;
             self.start(Task::InstallUpdate, Service::install_update);
         }
+    }
+
+    /// Whether the service is gone because an update replaces it.
+    fn is_updating(&self) -> bool {
+        let gone = since(self.updates.gone_since, self.now);
+        self.updates.installing && gone.is_none_or(|gone| gone < INSTALL_LIMIT)
     }
 
     fn update_failed(&mut self, reason: &str, tx: &mut Tx) {
@@ -859,13 +863,16 @@ impl State {
     /// A daemon is there again after the user started an update. The files of this program are new
     /// as well when the daemon is.
     fn finish_update(&mut self, tx: &mut Tx) {
+        let Some(running) = self.online().map(|online| online.daemon_version.clone()) else {
+            return;
+        };
+        if running == env!("CARGO_PKG_VERSION") && !self.updates.installing {
+            self.service.finish_update();
+        }
         if !std::mem::take(&mut self.updates.installing) {
             return;
         }
-        let is_newer = self
-            .online()
-            .is_some_and(|online| is_newer(&online.daemon_version));
-        if is_newer {
+        if is_newer(&running) {
             crate::restart(tx);
         } else {
             self.update_failed("The version from before is running again.", tx);

@@ -131,7 +131,7 @@ pub fn restore_app() {
     }
 }
 
-/// Deletes the app from before an update. This one runs, so nobody needs that any more.
+/// Deletes the app from before an update. Call it only when the service is as new as this app.
 pub fn forget_old_app() {
     if let Some(app) = app() {
         let _ = fs::remove_dir_all(app.with_file_name(OLD_APP));

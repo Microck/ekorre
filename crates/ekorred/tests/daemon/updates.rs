@@ -246,7 +246,14 @@ async fn nothing_that_ekorre_did_not_sign_is_installed() {
         let server = release(package, sums).await;
         daemon.platform.route_direct(GITHUB, server);
         assert_eq!(session.refusal(Request::PrepareUpdate).message, reason);
-        assert!(!daemon.state_file("update.sh").exists());
+        // Not even under another name.
+        let left = std::fs::read_dir(daemon.folder.path().join("state")).unwrap();
+        let is_update = |name: String| name.starts_with("update");
+        assert!(
+            !left
+                .flatten()
+                .any(|file| is_update(file.file_name().into_string().unwrap()))
+        );
         let error = session.refusal(install(VERSION));
         assert_eq!(error.message, "No update is ready.");
     }

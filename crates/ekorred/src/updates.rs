@@ -17,6 +17,7 @@ use minisign_verify::{PublicKey, Signature};
 use ring::digest::{Context, SHA256};
 use tokio::{io::AsyncWrite, process::Command};
 use tracing::{info, warn};
+use uuid::Uuid;
 
 use crate::store::{failed, invalid};
 
@@ -31,6 +32,8 @@ const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 const STOP_LIMIT: Duration = Duration::from_secs(3);
 /// What the installer said, for the reason when it fails.
 const LOG: &str = "update.log";
+/// The start of the names of packages that are not checked yet.
+const PART: &str = "update-part-";
 
 /// Whose releases count, and how this copy of Ekorre takes them.
 pub struct Updates {
@@ -105,28 +108,35 @@ pub async fn download(
         failed("The update is not signed by Ekorre, so it was not installed.")
     })?;
 
-    let path = folder.join(installer.saved_as);
+    // A try that was cancelled can still write for a moment, so no two tries share a file. Only a
+    // package that was checked gets the name that is installed.
+    let part = folder.join(format!("{PART}{}", Uuid::new_v4()));
     let unsaved = |error: io::Error| {
         warn!(kind = %error.kind(), "an update could not be saved");
         failed("The update could not be saved. Check that there is enough free disk space.")
     };
-    let file = tokio::fs::File::create(&path).await.map_err(unsaved)?;
+    let file = tokio::fs::File::create(&part).await.map_err(unsaved)?;
     let mut file = Hashed {
         file,
         hash: Context::new(&SHA256),
     };
-    connector
+    let fetched = connector
         .release_file(road, &version, &name, MAX_PACKAGE_BYTES, &mut file)
-        .await
-        .map_err(unanswered)?;
+        .await;
+    if let Err(error) = fetched {
+        let _ = fs::remove_file(&part);
+        return Err(unanswered(error));
+    }
     // Before anything starts it. Windows runs no program that is open for writing.
     file.file.sync_all().await.map_err(unsaved)?;
     drop(file.file);
     if hex(file.hash.finish().as_ref()) != expected {
         warn!("the checksum of an update is wrong");
-        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&part);
         return Err(failed("The download was damaged. Try again."));
     }
+    let path = folder.join(installer.saved_as);
+    fs::rename(&part, &path).map_err(unsaved)?;
     Ok(Package { version, path })
 }
 
@@ -194,6 +204,11 @@ pub fn clean_up(updates: &Updates, folder: &Path) {
     if let Some(installer) = updates.installer {
         // Windows still runs the installer that started this daemon. The next start deletes it.
         let _ = fs::remove_file(folder.join(installer.saved_as));
+    }
+    for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if file.file_name().to_string_lossy().starts_with(PART) {
+            let _ = fs::remove_file(file.path());
+        }
     }
 }
 
