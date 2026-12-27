@@ -1,6 +1,7 @@
 /** Answers proxy login prompts, for the current route and for nothing else. */
 
 import type { Route } from "./route.ts";
+import { canonicalHost } from "./shared/import.ts";
 import type { Credentials } from "./shared/value.ts";
 
 /** The part of `webRequest.onAuthRequired` details in use. */
@@ -32,7 +33,7 @@ export class ProxyAuth {
     const isCurrent =
       route.kind === "proxy" &&
       challenger.port === route.port &&
-      stripBrackets(challenger.host) === route.host;
+      canonicalHost(challenger.host) === canonicalHost(route.host);
     if (!isCurrent) {
       // A request that started on the last route. Its proxy must not get the new login, and a
       // prompt would only confuse.
@@ -54,6 +55,4 @@ export class ProxyAuth {
   }
 }
 
-function stripBrackets(host: string): string {
-  return host.replace(/^\[(.*)\]$/, "$1");
-}
+

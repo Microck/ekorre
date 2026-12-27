@@ -422,3 +422,41 @@ test("while Ekorre is on, a direct route needs a desktop tunnel to the same coun
   const routes = await Promise.all(worlds);
   expect(Math.min(...routes)).toBeGreaterThan(10);
 });
+
+describe("protocol validation and pairing race safety (#34)", () => {
+  test("readHostMessage rejects non-integer, negative, and out-of-range ids and protocol versions", () => {
+    for (const protocol of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 4_294_967_296]) {
+      expect(
+        readHostMessage({
+          kind: "response",
+          id: 1,
+          outcome: { ok: { type: "welcome", protocol, desktop: DISCONNECTED } },
+        }),
+      ).toBeNull();
+    }
+    for (const id of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(readHostMessage({ kind: "response", id, outcome: { ok: { type: "done" } } })).toBeNull();
+    }
+  });
+
+  test("stale open_lease refusal for an earlier DE attempt never clobbers a newer DE lease", async () => {
+    const world = await startWorld({}, (desktop) => {
+      desktop.holdsLeases = true;
+    });
+    await world.controller.run({ type: "turn_on", choice: DE });
+    await world.controller.run({ type: "turn_on", choice: SE });
+    await world.controller.run({ type: "turn_on", choice: DE });
+    expect(world.desktop.received.filter((m) => m.request.type === "open_lease")).toHaveLength(3);
+    // First (stale) DE attempt fails while DE is unavailable; second (current) DE attempt succeeds.
+    world.desktop.countries = ["SE"];
+    world.desktop.releaseOne();
+    world.desktop.releaseOne();
+    world.desktop.countries = ["DE", "SE"];
+    world.desktop.releaseOne();
+    await world.settle();
+    expect(world.view().situation).toEqual({ kind: "connected" });
+    expect(world.desktop.openLeases.size).toBe(1);
+    const active = [...world.desktop.openLeases.values()][0];
+    expect(active?.country).toBe("DE");
+  });
+});

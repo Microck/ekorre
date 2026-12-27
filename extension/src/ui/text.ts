@@ -125,11 +125,12 @@ export function connectChoice(view: View): Choice | null {
     via.via === "desktop"
       ? country === desktopCountries?.[0]
       : country === null || sources.some(({ id, countries }) => id === via.source && countries.includes(country));
-  // The countries of the desktop app arrive a moment after the popup opens, so their absence says
-  // nothing about the choice.
+  // The countries of the desktop app arrive a moment after the popup opens, so `null` says
+  // nothing about the choice; once the list has arrived, drop a removed desktop country.
   const isUsable =
     situation.kind !== "off" ||
-    choice?.via === "desktop" ||
+    (choice?.via === "desktop" &&
+      (desktopCountries === null || desktopCountries.includes(choice.country))) ||
     entries.some((entry) => isSameChoice(entry.choice, choice));
   return isUsable ? choice : ((entries.find(isNamed) ?? entries[0])?.choice ?? null);
 }
@@ -280,7 +281,8 @@ export function readCountries(text: string): { countries: Array<CountryCode> } |
   const parts = text.split(/[\s,;]+/).filter((part) => part !== "");
   const countries: Array<CountryCode> = [];
   for (const part of parts) {
-    const code = part.toUpperCase();
+    // ASCII-only uppercasing so non-ASCII inputs such as "ß" never expand to "SS".
+    const code = /^[a-zA-Z]{2}$/.test(part) ? part.toUpperCase() : "";
     if (!isCountryCode(code)) {
       return { unknown: part };
     }

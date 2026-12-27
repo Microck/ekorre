@@ -59,6 +59,7 @@ const STOPPED = "The desktop app stopped.";
 export class Pairing {
   #link: Link = { state: "idle" };
   #lease: LeaseState = { state: "none" };
+  #leaseRequestId: number | null = null;
   #session: Session | null = null;
   /** Leases that ended while a reply was due. The news can overtake the reply that names them. */
   readonly #endedEarly = new Set<string>();
@@ -121,10 +122,17 @@ export class Pairing {
     }
     if (country === null) {
       this.#lease = { state: "none" };
+      this.#leaseRequestId = null;
       return;
     }
     this.#lease = { state: "opening", country };
-    this.#send({ type: "open_lease", country }, (outcome) => this.#takeLease(country, outcome));
+    let requestId: number | null = null;
+    requestId = this.#send({ type: "open_lease", country }, (outcome) => {
+      if (requestId !== null) {
+        this.#takeLease(requestId, country, outcome);
+      }
+    });
+    this.#leaseRequestId = requestId;
   }
 
   /**
@@ -139,6 +147,7 @@ export class Pairing {
       this.#send({ type: "close_lease", lease: this.#lease.lease.id }, () => {});
     }
     this.#lease = { state: "none" };
+    this.#leaseRequestId = null;
   }
 
   #start(): void {
@@ -175,6 +184,10 @@ export class Pairing {
       if ("error" in outcome) {
         this.#lose(outcome.error.message);
       } else if (outcome.ok.type === "welcome") {
+        if (outcome.ok.protocol !== PROTOCOL_VERSION) {
+          this.#lose("The desktop app and this extension have different versions. Update both.");
+          return;
+        }
         this.#failures = 0;
         this.#link = { state: "paired", desktop: outcome.ok.desktop, countries: [] };
         this.#listCountries();
@@ -191,19 +204,24 @@ export class Pairing {
     });
   }
 
-  #takeLease(country: CountryCode, outcome: HostOutcome): void {
-    const isStillWanted = this.#lease.state === "opening" && this.#lease.country === country;
+  #takeLease(requestId: number, country: CountryCode, outcome: HostOutcome): void {
+    const isStillWanted =
+      this.#lease.state === "opening" &&
+      this.#leaseRequestId === requestId &&
+      this.#lease.country === country;
     if ("error" in outcome) {
       if (isStillWanted) {
+        this.#leaseRequestId = null;
         this.#lease = { state: "failed", country, reason: outcome.error.message };
         this.options.onChange();
       }
     } else if (outcome.ok.type === "lease") {
       const { lease } = outcome.ok;
+      const endedEarly = this.#endedEarly.delete(lease.id);
       if (isStillWanted && lease.country === country) {
+        this.#leaseRequestId = null;
         // After "none" the controller asks again.
-        this.#lease = this.#endedEarly.has(lease.id) ? { state: "none" } : { state: "open", lease };
-        this.#endedEarly.clear();
+        this.#lease = endedEarly ? { state: "none" } : { state: "open", lease };
         this.options.onChange();
       } else {
         this.#send({ type: "close_lease", lease: lease.id }, () => {});
@@ -244,13 +262,15 @@ export class Pairing {
     }
   }
 
-  #send(request: ExtensionRequest, reply: (outcome: HostOutcome) => void): void {
+  #send(request: ExtensionRequest, reply: (outcome: HostOutcome) => void): number | null {
     if (!this.#session) {
-      return;
+      return null;
     }
     this.#lastId += 1;
-    this.#session.waiting.set(this.#lastId, reply);
-    this.#session.port.postMessage({ id: this.#lastId, request });
+    const id = this.#lastId;
+    this.#session.waiting.set(id, reply);
+    this.#session.port.postMessage({ id, request });
+    return id;
   }
 
   /** Ends the session and tries again later. */
@@ -271,6 +291,7 @@ export class Pairing {
     // Closing the port ends the host, and with it every lease.
     session?.port.disconnect();
     this.#lease = { state: "none" };
+    this.#leaseRequestId = null;
     this.#endedEarly.clear();
     this.#change(link);
   }

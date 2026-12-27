@@ -42,7 +42,7 @@ export function parseList(text: string, defaultScheme: Scheme): Array<ParsedRow>
   const seen = new Set<string>();
   const rows: Array<ParsedRow> = [];
   // Windows editors put a byte order mark at the start of a file.
-  const lines = text.replace(/^\uFEFF/, "").split("\n");
+  const lines = text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/);
   for (const [index, untrimmed] of lines.entries()) {
     const line = trim(untrimmed);
     if (line === "" || line.startsWith("#")) {
@@ -100,8 +100,10 @@ function readLine(line: string, defaultScheme: Scheme): ParsedOutcome {
     if (loginLast instanceof LineError) {
       throw loginLast;
     }
-    const second = reversedReading(line);
-    return second ? ambiguous(loginLast, second) : { type: "parsed", ...loginLast };
+    const second = reversedReading(line, defaultScheme);
+    return second && proxyKey(second) !== proxyKey(loginLast)
+      ? ambiguous(loginLast, second)
+      : { type: "parsed", ...loginLast };
   }
   const loginFirst = attempt(() =>
     parseLoginFirst(line.slice(0, at), line.slice(at + 1), defaultScheme),
@@ -112,7 +114,7 @@ function readLine(line: string, defaultScheme: Scheme): ParsedOutcome {
     }
     return { type: "parsed", ...loginFirst };
   }
-  return loginFirst instanceof LineError
+  return loginFirst instanceof LineError || proxyKey(loginFirst) === proxyKey(loginLast)
     ? { type: "parsed", ...loginLast }
     : ambiguous(loginLast, loginFirst);
 }
@@ -148,10 +150,16 @@ function parseUri(schemeName: string, rest: string): UpstreamProxy {
   if (!scheme) {
     throw new LineError("unknown_scheme");
   }
-  const at = rest.lastIndexOf("@");
-  // Browsers and shells add a final slash when they copy a URL.
-  const { host, port } = splitEndpoint(rest.slice(at + 1).replace(/\/$/, ""));
-  const [username, password] = splitLogin(at === -1 ? "" : rest.slice(0, at));
+  const tailAt = rest.search(/[/?#]/);
+  const authority = tailAt === -1 ? rest : rest.slice(0, tailAt);
+  const tail = tailAt === -1 ? "" : rest.slice(tailAt);
+  // Browsers and shells add a final slash when they copy a URL; any other path/query/fragment is rejected.
+  if (tail !== "" && tail !== "/") {
+    throw new LineError("bad_port");
+  }
+  const at = authority.lastIndexOf("@");
+  const { host, port } = splitEndpoint(authority.slice(at + 1));
+  const [username, password] = splitLogin(at === -1 ? "" : authority.slice(0, at));
   const credentials = makeCredentials(percentDecode(username), percentDecode(password));
   return { scheme, host, port, credentials };
 }
@@ -180,14 +188,18 @@ function parseLoginLast(line: string, scheme: Scheme): UpstreamProxy {
   return { scheme, host, port: parsePort(port), credentials };
 }
 
-/** The end of a line that also reads as `user:pass:host:port`. */
-function reversedReading(line: string): Endpoint | null {
-  const rest = splitOnce(splitOnce(line, ":")?.[1] ?? "", ":")?.[1];
-  if (rest === undefined) {
+/** A line that also reads as `user:pass:host:port`. */
+function reversedReading(line: string, scheme: Scheme): UpstreamProxy | null {
+  const first = splitOnce(line, ":");
+  if (!first) {
     return null;
   }
-  const endpoint = attempt(() => splitEndpoint(rest));
-  return endpoint instanceof LineError ? null : endpoint;
+  const second = splitOnce(first[1], ":");
+  if (!second) {
+    return null;
+  }
+  const proxy = attempt(() => parseLoginFirst(`${first[0]}:${second[0]}`, second[1], scheme));
+  return proxy instanceof LineError ? null : proxy;
 }
 
 /** Splits at the first `:`. A login without one is a username. */
@@ -237,10 +249,11 @@ function splitEndpoint(text: string): Endpoint {
 function splitHost(text: string): [string, string | null] {
   if (text.startsWith("[")) {
     const [address, rest] = splitOnce(text.slice(1), "]") ?? ["", ""];
-    if (!isIpv6(address) || (rest !== "" && !rest.startsWith(":"))) {
+    const canonical = canonicalIpv6(address);
+    if (canonical === null || (rest !== "" && !rest.startsWith(":"))) {
       throw new LineError("bad_host");
     }
-    return [address.toLowerCase(), rest === "" ? null : rest.slice(1)];
+    return [canonical, rest === "" ? null : rest.slice(1)];
   }
   const [host, rest] = splitOnce(text, ":") ?? [text, null];
   // `fe80::7` would otherwise read as the host `fe80` with a bad port.
@@ -248,6 +261,77 @@ function splitHost(text: string): [string, string | null] {
     throw new LineError("bad_host");
   }
   return [host.toLowerCase(), rest];
+}
+
+/** Lower-cases hostnames and canonicalizes IPv6 addresses per RFC 5952. */
+export function canonicalHost(host: string): string {
+  const unbracketed = host.replace(/^\[(.*)\]$/, "$1");
+  return canonicalIpv6(unbracketed) ?? unbracketed.toLowerCase();
+}
+
+function parseIpv6Groups(text: string): Array<number> | null {
+  const sides = text.split("::");
+  if (sides.length > 2) {
+    return null;
+  }
+  const parsed: Array<Array<number>> = [];
+  for (const [index, side] of sides.entries()) {
+    const groups: Array<number> = [];
+    const parts = side === "" ? [] : side.split(":");
+    for (const [position, part] of parts.entries()) {
+      const isLast = index === sides.length - 1 && position === parts.length - 1;
+      if (/^[0-9a-f]{1,4}$/i.test(part)) {
+        groups.push(Number.parseInt(part, 16));
+      } else if (isLast && isIpv4(part)) {
+        const octets = part.split(".").map(Number);
+        groups.push(((octets[0] ?? 0) << 8) | (octets[1] ?? 0), ((octets[2] ?? 0) << 8) | (octets[3] ?? 0));
+      } else {
+        return null;
+      }
+    }
+    parsed.push(groups);
+  }
+  const [left, right] = parsed;
+  if (!left) {
+    return null;
+  }
+  if (!right) {
+    return left.length === 8 ? left : null;
+  }
+  const missing = 8 - left.length - right.length;
+  return missing >= 1 ? [...left, ...Array<number>(missing).fill(0), ...right] : null;
+}
+
+function canonicalIpv6(text: string): string | null {
+  const groups = parseIpv6Groups(text);
+  if (!groups) {
+    return null;
+  }
+  // Find the longest run of at least two consecutive zero groups (RFC 5952 §4.2).
+  let bestStart = -1;
+  let bestLen = 1;
+  let runStart = -1;
+  for (let i = 0; i <= groups.length; i += 1) {
+    if (i < groups.length && groups[i] === 0) {
+      if (runStart === -1) {
+        runStart = i;
+      }
+    } else if (runStart !== -1) {
+      const len = i - runStart;
+      if (len > bestLen) {
+        bestStart = runStart;
+        bestLen = len;
+      }
+      runStart = -1;
+    }
+  }
+  const hex = groups.map((g) => g.toString(16));
+  if (bestStart === -1) {
+    return hex.join(":");
+  }
+  const before = hex.slice(0, bestStart).join(":");
+  const after = hex.slice(bestStart + bestLen).join(":");
+  return `${before}::${after}`;
 }
 
 /** Whether `host` is one that this module would return. */

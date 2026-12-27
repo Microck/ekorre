@@ -12,6 +12,7 @@ import { TemplateError, randomSessionToken, readProviderLine } from "./shared/te
 import { formatEndpoint } from "./shared/value.ts";
 import {
   BackupError,
+  EMPTY,
   addAccount,
   addProxies,
   readBackup,
@@ -40,7 +41,8 @@ export class Controller {
   /** Settles once the first route is in place. */
   readonly ready: Promise<void>;
   readonly #auth = new ProxyAuth();
-  #saved!: Saved;
+  #saved: Saved = EMPTY;
+  #loaded = false;
   #route: Route = DEAD;
   #view: View | null = null;
   #isLoginRejected = false;
@@ -62,19 +64,30 @@ export class Controller {
   }
 
   async #start(): Promise<void> {
-    this.#saved = await this.shell.load();
+    await this.#ensureLoaded();
     await this.#update();
+  }
+
+  async #ensureLoaded(): Promise<void> {
+    if (!this.#loaded) {
+      this.#saved = await this.shell.load();
+      this.#loaded = true;
+    }
   }
 
   /** Call it after anything that may change the route. */
   refresh(): Promise<void> {
-    return this.#enqueue(() => this.#update());
+    return this.#enqueue(async () => {
+      await this.#ensureLoaded();
+      await this.#update();
+    });
   }
 
   async run(command: Command): Promise<Reply> {
     let reply: Reply = { type: "done" };
     await this.#enqueue(async () => {
       try {
+        await this.#ensureLoaded();
         reply = await this.#run(command);
       } catch (error) {
         if (!(error instanceof BackupError || error instanceof TemplateError)) {
@@ -88,7 +101,7 @@ export class Controller {
 
   /** The answer to a login prompt. Waits for the start, because a prompt can wake the browser up. */
   async answerChallenge(challenge: Challenge): Promise<Answer> {
-    await this.ready;
+    await this.ready.catch(() => {});
     const route = this.#route;
     let answer = this.#auth.answer(route, challenge);
     if (answer.kind === "login" && !this.platform.answersPrompts) {
@@ -99,8 +112,10 @@ export class Controller {
       await this.platform.noteLogin(route, true);
     } else if (answer.kind === "cancel" && answer.isRejected) {
       await this.platform.noteLogin(route, false);
-      this.#isLoginRejected = isSameRoute(route, this.#route);
-      void this.refresh();
+      if (isSameRoute(route, this.#route)) {
+        this.#isLoginRejected = true;
+        void this.refresh();
+      }
     }
     return answer;
   }
@@ -185,9 +200,16 @@ export class Controller {
     if (!isSameRoute(this.#route, decision.route)) {
       this.#isLoginRejected = false;
     }
-    // Login prompts for the new route can come before `apply` returns.
+    // Login prompts for the new route can come before `apply` returns, but roll back on throw
+    // so `#route` stays aligned with what the platform actually applied.
+    const previous = this.#route;
     this.#route = decision.route;
-    await this.platform.apply(decision.route);
+    try {
+      await this.platform.apply(decision.route);
+    } catch (error) {
+      this.#route = previous;
+      throw error;
+    }
     // After the route, so that the old port stays open for as long as traffic uses it.
     this.pairing.lend(decision.lend);
     await this.#show(decision);

@@ -7,7 +7,7 @@ import lineFormats from "../../../crates/ekorre-core/data/provider-lines.json" w
 import presets from "../../../crates/ekorre-core/data/provider-presets.json" with { type: "json" };
 import { isCountryCode } from "./countries.ts";
 import type { CountryCode } from "./countries.ts";
-import { readEndpoint } from "./import.ts";
+import { canonicalHost, readEndpoint } from "./import.ts";
 import { SCHEMES, credentialsUnlessEmpty } from "./value.ts";
 import type { Scheme, UpstreamProxy } from "./value.ts";
 
@@ -79,7 +79,13 @@ export type TemplateErrorCode =
   | "scheme_not_offered"
   | "port_missing"
   | "sticky_unsupported"
-  | "no_countries";
+  | "no_countries"
+  | "empty_id"
+  | "empty_name"
+  | "bad_documented_port"
+  | "control_character"
+  | "username_missing"
+  | "duplicate_country";
 
 const MESSAGES: Record<TemplateErrorCode, string> = {
   unknown_placeholder: "The template uses a placeholder that does not exist.",
@@ -95,7 +101,18 @@ const MESSAGES: Record<TemplateErrorCode, string> = {
   port_missing: "This provider needs a port.",
   sticky_unsupported: "This provider does not support sticky IP.",
   no_countries: "Choose at least one country.",
+  empty_id: "The template needs an ID.",
+  empty_name: "The template needs a name.",
+  bad_documented_port: "Documented ports must be between 1 and 65535.",
+  control_character: "A template or login may not contain control characters.",
+  username_missing: "This provider needs a username.",
+  duplicate_country: "Each country may appear only once.",
 };
+
+function hasControl(text: string): boolean {
+  // oxlint-disable-next-line no-control-regex -- finding control characters is the purpose
+  return /[\u0000-\u001F\u007F]/.test(text);
+}
 
 /** The message never quotes a login. */
 export class TemplateError extends Error {
@@ -115,6 +132,22 @@ export function randomSessionToken(): string {
 }
 
 export function validateTemplate(template: ProviderTemplate): void {
+  if (template.id.trim() === "") {
+    throw new TemplateError("empty_id");
+  }
+  if (template.name.trim() === "") {
+    throw new TemplateError("empty_name");
+  }
+  if (
+    hasControl(template.id) ||
+    hasControl(template.name) ||
+    (template.docs_url !== null && hasControl(template.docs_url))
+  ) {
+    throw new TemplateError("control_character");
+  }
+  if (template.documented_ports.some((port) => !Number.isInteger(port) || port < 1 || port > 65_535)) {
+    throw new TemplateError("bad_documented_port");
+  }
   if (template.schemes.length === 0) {
     throw new TemplateError("no_scheme");
   }
@@ -126,13 +159,21 @@ export function validateTemplate(template: ProviderTemplate): void {
   if (sticky) {
     checkForm(sticky, schemes);
     // Some providers sell sticky exits as separate ports, which need no token. Check every listed
-    // scheme so one scheme cannot silently reuse the rotating endpoint.
+    // scheme using canonical expanded endpoints so equivalent IPv6 forms cannot masquerade as distinct.
     const isToldApart = schemes.every((scheme) => {
       const endpoint = endpointFor(sticky, scheme);
       const hasSession = [endpoint, sticky.username, sticky.password].some((text) =>
         uses(text, "session"),
       );
-      return hasSession || endpoint !== endpointFor(rotating, scheme);
+      if (hasSession) {
+        return true;
+      }
+      const rotatingEndpoint = endpointFor(rotating, scheme);
+      return ["1", "2"].some((port) => {
+        const a = expandEndpoint(endpoint, { ...PLAIN_VALUES, port });
+        const b = expandEndpoint(rotatingEndpoint, { ...PLAIN_VALUES, port });
+        return a.host !== b.host || a.port !== b.port;
+      });
     });
     if (!isToldApart) {
       throw new TemplateError("no_session_in_sticky");
@@ -156,14 +197,33 @@ export function usesPort(template: ProviderTemplate): boolean {
   return templateUses(template, "port");
 }
 
+/** Whether the selected session mode's template form requires `{port}`. */
+export function usesPortFor(template: ProviderTemplate, session: SessionMode): boolean {
+  const form = session === "sticky" ? template.sticky : template.rotating;
+  return form !== null && formUses(form, "port");
+}
+
 /** Checks the template and that this account fills all of it. */
 export function validateAccount(account: ProviderAccount): void {
   validateTemplate(account.template);
   if (!account.template.schemes.includes(account.scheme)) {
     throw new TemplateError("scheme_not_offered");
   }
+  if (hasControl(account.username) || hasControl(account.password)) {
+    throw new TemplateError("control_character");
+  }
   if (account.countries.length === 0) {
     throw new TemplateError("no_countries");
+  }
+  if (new Set(account.countries).size !== account.countries.length) {
+    throw new TemplateError("duplicate_country");
+  }
+  const form = account.session === "sticky" ? account.template.sticky : account.template.rotating;
+  if (!form) {
+    throw new TemplateError("sticky_unsupported");
+  }
+  if (account.username === "" && formUses(form, "username")) {
+    throw new TemplateError("username_missing");
   }
   for (const country of account.countries) {
     resolveAccount(account, country, "00000000");
@@ -231,8 +291,9 @@ export function readProviderLine(proxy: UpstreamProxy): ProviderLine | null {
 }
 
 function hasHost({ rotating, sticky }: ProviderTemplate, host: string): boolean {
+  const target = canonicalHost(host);
   const endpoints = [rotating, sticky].flatMap((form) => (form ? endpointsOf(form) : []));
-  return endpoints.some((endpoint) => endpoint.split(":")[0] === host.toLowerCase());
+  return endpoints.some((endpoint) => readEndpoint(endpoint)?.host === target);
 }
 
 interface UsernameParts {
@@ -257,7 +318,8 @@ function readUsername(username: string, template: string, format: LineFormat): U
   const others = new Map<string, string>();
   for (let index = 0; index < rest.length; index += 2) {
     const [key = "", value = ""] = rest.slice(index, index + 2);
-    const code = value.toUpperCase();
+    // ASCII-only uppercasing so non-ASCII values like "ß" never expand to "SS".
+    const code = /^[a-zA-Z]{2}$/.test(value) ? value.toUpperCase() : "";
     if (`-${key}-` === countryKey && country === null && isCountryCode(code)) {
       country = code;
     } else if ([format.session, ...format.others].includes(key) && value !== "" && !others.has(key)) {
@@ -304,6 +366,9 @@ function checkForm(form: EndpointTemplate, schemes: ReadonlyArray<Scheme>): void
     throw new TemplateError("scheme_endpoint_not_offered");
   }
   for (const text of textsOf(form)) {
+    if (hasControl(text)) {
+      throw new TemplateError("control_character");
+    }
     segments(text);
   }
   // One scheme at a time. An endpoint without the country would send that scheme's traffic out
