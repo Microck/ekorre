@@ -1,0 +1,7 @@
+# Windows does not come with the Visual C++ runtime. Without it no program of Ekorre would start, and
+# `Setup.exe` would fail, so it goes into each of them.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

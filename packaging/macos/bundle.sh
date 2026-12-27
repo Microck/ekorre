@@ -130,7 +130,12 @@ cp -R "$app" "${dmg_stage}/Ekorre.app"
 ln -s /Applications "${dmg_stage}/Applications"
 dmg="${out_dir}/ekorre-${version}-macos-${arch}.dmg"
 rm -f "$dmg"
-hdiutil create -volname "Ekorre" -srcfolder "$dmg_stage" -ov -format ULMO "$dmg" >/dev/null
+# On the machines of GitHub it sometimes ends with "Resource busy", and works a moment later.
+for attempt in 1 2 3 4; do
+  hdiutil create -volname "Ekorre" -srcfolder "$dmg_stage" -ov -format ULMO "$dmg" >/dev/null && break
+  [[ "$attempt" == 4 ]] && exit 1
+  sleep 10
+done
 
 if [[ -n "$identity" ]]; then
   codesign --force --timestamp --sign "$identity" "$dmg"

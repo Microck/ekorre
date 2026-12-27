@@ -31,6 +31,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         address: IpcAddress::new(&socket),
         state_dir: folder.join("state"),
         countries,
+        updates: ekorred::Updates::of_this_service(),
     };
     let ready = || {
         println!(
@@ -40,6 +41,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let stop = async { drop(tokio::signal::ctrl_c().await) };
     let platform = Arc::new(TestPlatform::default());
+    // Where the check for an update goes without a proxy. Otherwise it finds no network.
+    if let Ok(server) = std::env::var("EKORRE_TEST_GITHUB") {
+        platform.route_direct("github.com:443", server.parse()?);
+    }
     // Reuse the host's real resolver discovery so hostname proxies (like gate.decodo.com) resolve.
     if let Ok(system) = System::new(&options.state_dir) {
         platform.set_resolvers(system.system_resolvers());

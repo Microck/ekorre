@@ -57,6 +57,17 @@ impl TunnelState {
         }
     }
 
+    /// Whether Ekorre stays out of the way: programs connect as if it were not there.
+    pub fn is_idle(&self) -> bool {
+        matches!(
+            self,
+            Self::Disconnected {
+                blocking: false,
+                resume: None
+            }
+        )
+    }
+
     /// The country that websites see, when the exit check found another one than
     /// [`Self::country`]. `None` also while nothing is known.
     pub fn disputed_country(&self) -> Option<CountryCode> {

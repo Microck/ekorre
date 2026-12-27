@@ -5,7 +5,7 @@ use std::{
     net::{IpAddr, SocketAddr},
 };
 
-use tokio::sync::broadcast;
+use tokio::{net::TcpStream, sync::broadcast};
 
 mod common;
 mod vpn;
@@ -144,6 +144,16 @@ pub trait PlatformNetwork: Send + Sync + 'static {
 
     /// Identifies a socket as the daemon's own before it connects.
     fn mark(&self, socket: &socket2::Socket) -> io::Result<()>;
+
+    /// Connects as any other program does: without a mark, and with the lookup of the system. So
+    /// the firewall treats the socket like theirs.
+    fn dial_direct(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> impl Future<Output = io::Result<TcpStream>> + Send {
+        TcpStream::connect((host, port))
+    }
 
     /// `None` restores the user's previous setting, also one saved by an earlier run.
     fn set_system_proxy(

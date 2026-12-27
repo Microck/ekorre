@@ -44,6 +44,8 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 rustls-platform-verifier = "0.7.1"
 hickory-proto = { version = "0.26.4", default-features = false, features = ["std"] }
 getrandom = "0.4.4"
+ring = "0.17.14"                 # Already the crypto of rustls
+minisign-verify = "0.3.2"        # The signature of a release
 
 # Linux. `ekorre-net` invokes the `nft` program directly, so packages must depend on `nftables`.
 rtnetlink = "0.24.0"

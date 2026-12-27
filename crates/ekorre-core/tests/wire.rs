@@ -81,10 +81,10 @@ fn every_message_between_clients_and_the_daemon_round_trips() {
     assert_round_trip::<ClientMessage>(&client);
     assert_round_trip::<ServerMessage>(&server);
     // One for each variant, so that a new variant without a fixture fails here.
-    assert_eq!(values_at(&client, "/request/type").len(), 23, "requests");
+    assert_eq!(values_at(&client, "/request/type").len(), 25, "requests");
     assert_eq!(
         values_at(&server, "/outcome/ok/type").len(),
-        14,
+        15,
         "responses"
     );
     assert_eq!(
@@ -92,7 +92,7 @@ fn every_message_between_clients_and_the_daemon_round_trips() {
         9,
         "error codes"
     );
-    assert_eq!(values_at(&server, "/event/type").len(), 7, "events");
+    assert_eq!(values_at(&server, "/event/type").len(), 8, "events");
     assert_eq!(
         values_at(&server, "/event/status/state/phase").len(),
         6,
@@ -334,6 +334,7 @@ fn unit_ipc_requests_reject_unknown_fields() {
         "get_usage",
         "get_settings",
         "check_for_update",
+        "prepare_update",
     ] {
         let ok = format!(r#"{{"id":1,"request":{{"type":"{kind}"}}}}"#);
         assert!(

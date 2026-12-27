@@ -80,6 +80,7 @@ async fn a_conversation_starts_with_hello_in_the_same_version() {
                 outcome: Outcome::Ok(Response::Welcome {
                     protocol: 1,
                     daemon_version: env!("CARGO_PKG_VERSION").into(),
+                    installs_updates: false,
                 }),
             })
         );
@@ -215,6 +216,7 @@ async fn a_second_daemon_does_not_take_over_the_socket() {
         address: super::address(&daemon.folder),
         state_dir: daemon.folder.path().join("other"),
         countries: "missing".into(),
+        updates: super::no_updates(),
     };
     let platform = std::sync::Arc::new(ekorre_net::testing::TestPlatform::default());
     let tls = ekorre_net::testing::client_tls();

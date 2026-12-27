@@ -66,6 +66,7 @@ fn answer(stream: &UnixStream, seen: &mpsc::Sender<Request>) {
             Request::Hello { protocol } => Response::Welcome {
                 protocol,
                 daemon_version: "0.1.0".into(),
+                installs_updates: false,
             },
             Request::GetStatus => Response::Status {
                 status: Status::new(connected("SE")),

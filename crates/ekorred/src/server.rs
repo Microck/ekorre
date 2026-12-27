@@ -74,6 +74,7 @@ impl Drop for Server {
 struct Context {
     messages: mpsc::UnboundedSender<Message>,
     events: broadcast::Sender<Event>,
+    installs_updates: bool,
     /// Holds the list of users. On Windows the pipe has it.
     #[cfg(unix)]
     state_dir: PathBuf,
@@ -89,11 +90,13 @@ pub fn start(
     state_dir: PathBuf,
     messages: mpsc::UnboundedSender<Message>,
     events: broadcast::Sender<Event>,
+    installs_updates: bool,
 ) -> Result<Server, ServerError> {
     let listener = listen(address, &state_dir)?;
     let context = Arc::new(Context {
         messages,
         events,
+        installs_updates,
         #[cfg(unix)]
         state_dir,
         #[cfg(unix)]
@@ -283,7 +286,7 @@ impl Client<'_> {
         let Ok(Some(hello)) = timeout(HELLO_LIMIT, self.next()).await else {
             return;
         };
-        let welcome = greet(&hello.request);
+        let welcome = greet(&hello.request, self.context.installs_updates);
         let is_welcome = matches!(welcome, Outcome::Ok(_));
         self.lines.respond(hello.id, welcome).await;
         if !is_welcome {
@@ -367,13 +370,14 @@ impl Client<'_> {
 }
 
 /// The answer to the first request.
-fn greet(request: &Request) -> Outcome {
+fn greet(request: &Request, installs_updates: bool) -> Outcome {
     let refuse = |code, message: String| Outcome::Error(IpcError { code, message });
     match request {
         Request::Hello { protocol } if *protocol == PROTOCOL_VERSION => {
             Outcome::Ok(Response::Welcome {
                 protocol: PROTOCOL_VERSION,
                 daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
+                installs_updates,
             })
         }
         Request::Hello { protocol } => refuse(
@@ -461,6 +465,7 @@ mod tests {
             let context = Context {
                 messages,
                 events: broadcast::Sender::new(1),
+                installs_updates: false,
                 state_dir: folder.path().join("state"),
                 own_user: uid + 1,
                 strangers: Semaphore::new(MAX_STRANGERS),

@@ -32,6 +32,8 @@ const RETRY_EVERY: Duration = Duration::from_secs(3);
 pub struct Snapshot {
     pub status: Status,
     pub daemon_version: String,
+    /// Whether the daemon can put a newer release in place of itself and this app.
+    pub installs_updates: bool,
     /// `None` when the daemon cannot read its configuration. The status says why.
     pub settings: Option<Settings>,
     pub usage: Option<Usage>,
@@ -68,6 +70,7 @@ pub enum Task {
     ImportConfig,
     BrowserLink,
     CheckForUpdate,
+    InstallUpdate,
     Setup(Change),
 }
 
@@ -209,6 +212,30 @@ impl Service {
         self.reply_with(Task::Setup(change), move |_| {
             setup::run(change).map(Reply::Setup)
         });
+    }
+
+    /// Fetches the newest release and starts its installer. When that works the link ends, and the
+    /// next daemon is the new one.
+    pub fn install_update(&self) {
+        self.reply_with(Task::InstallUpdate, |service| {
+            let client = service.client()?;
+            let (version, app) = client.prepare_update().map_err(explain)?;
+            if let Some(app) = app {
+                setup::replace_app(&app)?;
+            }
+            client.install_update(version).map_err(explain)?;
+            Ok(Reply::Done)
+        });
+    }
+
+    /// Puts the old app back after an update that failed, because its service is the old one too.
+    pub fn undo_update(&self) {
+        spawn("ekorre-undo", setup::restore_app);
+    }
+
+    /// The service and this app belong together, so nobody needs the app from before an update.
+    pub fn finish_update(&self) {
+        spawn("ekorre-tidy", setup::forget_old_app);
     }
 
     pub fn pick_window(&self, owner: std::sync::Weak<()>) {
@@ -355,6 +382,7 @@ fn first_snapshot(client: &Client) -> Result<Snapshot, ClientError> {
     Ok(Snapshot {
         status: client.status()?,
         daemon_version: client.daemon_version().to_owned(),
+        installs_updates: client.installs_updates(),
         settings: optional(client.get_settings())?,
         usage: optional(client.get_usage())?,
         inventory: inventory(client)?,
@@ -489,6 +517,7 @@ mod tests {
             Request::Hello { .. } => Response::Welcome {
                 protocol: PROTOCOL_VERSION,
                 daemon_version: "0.1.0".into(),
+                installs_updates: false,
             },
             Request::GetStatus => Response::Status { status: idle() },
             Request::GetSettings => Response::Settings {

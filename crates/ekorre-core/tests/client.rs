@@ -50,6 +50,7 @@ impl Peer {
             Response::Welcome {
                 protocol: PROTOCOL_VERSION,
                 daemon_version,
+                installs_updates: true,
             },
         );
     }
@@ -205,6 +206,7 @@ fn each_method_takes_only_the_reply_to_its_own_request() {
             Request::ExportConfig { .. } => matches!(response, Response::Config { .. }),
             Request::OpenLease { .. } => matches!(response, Response::Lease { .. }),
             Request::CheckForUpdate => matches!(response, Response::LatestRelease { .. }),
+            Request::PrepareUpdate => matches!(response, Response::UpdateReady { .. }),
             _ => matches!(response, Response::Done),
         };
         replies.iter().find(is_answer).unwrap().clone()
@@ -266,6 +268,8 @@ fn each_method_takes_only_the_reply_to_its_own_request() {
                 Request::OpenLease { country } => client.open_lease(country).map(drop),
                 Request::CloseLease { lease } => client.close_lease(lease),
                 Request::CheckForUpdate => client.check_for_update().map(drop),
+                Request::PrepareUpdate => client.prepare_update().map(drop),
+                Request::InstallUpdate { version } => client.install_update(version),
             }
         };
         send().unwrap();
@@ -350,6 +354,7 @@ fn welcome_rejects_protocol_or_id_mismatch() {
                 Response::Welcome {
                     protocol,
                     daemon_version: "0.4.0".into(),
+                    installs_updates: false,
                 },
             );
         });
@@ -370,6 +375,7 @@ fn events_pipelined_with_welcome_are_not_dropped() {
             outcome: Outcome::Ok(Response::Welcome {
                 protocol: PROTOCOL_VERSION,
                 daemon_version: "0.4.0".into(),
+                installs_updates: false,
             }),
         })
         .unwrap();

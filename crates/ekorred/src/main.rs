@@ -7,7 +7,7 @@ use ekorre_core::ipc::IpcAddress;
 use ekorre_net::{
     FirewallPolicy, PlatformError, PlatformNetwork, SessionUser, System, UserId, platform_tls,
 };
-use ekorred::{Options, StateDir, run};
+use ekorred::{Options, StateDir, Updates, run};
 use tracing_subscriber::EnvFilter;
 
 /// The Ekorre service. It alone changes the network, and programs control it over a local socket.
@@ -79,6 +79,7 @@ fn act(arguments: Arguments) -> Result<(), Box<dyn Error>> {
             .map_or_else(IpcAddress::system, IpcAddress::new),
         state_dir: arguments.state_dir.unwrap_or_else(default_state_dir),
         countries: arguments.countries.unwrap_or_else(default_countries),
+        updates: Updates::of_this_service(),
     };
     match arguments.action {
         None => serve(options),

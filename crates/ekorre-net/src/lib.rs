@@ -19,11 +19,11 @@ mod meter;
 mod platform;
 mod private_file;
 mod probe;
+mod releases;
 mod socks5;
 #[cfg(feature = "testing")]
 #[path = "../tests/support/mod.rs"]
 pub mod testing;
-mod update_check;
 
 pub use connector::{
     ConnectError, Connector, ProxiedStream, ProxiedUdp, Report, Scope, Target, platform_tls,
@@ -38,4 +38,5 @@ pub use platform::{
 };
 pub use private_file::write_private_file;
 pub use probe::ProbeRequest;
+pub use releases::Road;
 pub use rustls::ClientConfig as TlsConfig;

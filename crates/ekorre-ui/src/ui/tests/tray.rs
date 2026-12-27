@@ -93,5 +93,7 @@ fn the_tray_menu_connects_and_disconnects() {
 #[test]
 fn the_tray_offers_a_newer_release() {
     let state = open("update-available", NORMAL).state;
+    assert!(menu(&state).contains(&"Update to Ekorre 9.10.2".to_owned()));
+    let state = open("update-by-hand", NORMAL).state;
     assert!(menu(&state).contains(&"Download Ekorre 9.10.2".to_owned()));
 }
