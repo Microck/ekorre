@@ -163,7 +163,10 @@ fn add_tray(handle: &AppHandle<State>) {
         TrayEvent::Activate { token: None } => window.open(),
         TrayEvent::Menu(id) => match id.as_str() {
             OPEN => window.open(),
-            QUIT => window.quit(),
+            QUIT => window.update(|state, tx| {
+                state.service.stop_launches();
+                tx.quit();
+            }),
             _ => window.update(move |state, tx| state.pick_from_tray(&id, tx)),
         },
         TrayEvent::HostChanged(shown) => {

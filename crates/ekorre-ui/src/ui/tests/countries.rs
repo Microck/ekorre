@@ -94,3 +94,82 @@ fn recent_countries_keep_the_last_five_that_worked() {
     let codes: Vec<String> = window.state.recent.iter().map(|c| c.to_string()).collect();
     assert_eq!(codes, ["SE", "ES", "FR", "NL", "JP"]);
 }
+
+#[test]
+fn lease_ended_before_launched_leaves_no_ghost_window_and_select_program_finds_browsers() {
+    let mut window = open("disconnected", NORMAL);
+    let lease = uuid::Uuid::new_v4();
+    apply(&mut window, Update::Event(Event::LeaseEnded { lease }));
+    apply(
+        &mut window,
+        Update::Reply(
+            Task::Launch,
+            Ok(Reply::Launched(lease, country("SE"), "Firefox".into())),
+        ),
+    );
+    assert!(window.state.launches.is_empty());
+
+    window.update(|state, _| {
+        state.browsers = vec![
+            crate::launch::Browser::Chrome,
+            crate::launch::Browser::Edge,
+            crate::launch::Browser::Chromium,
+            crate::launch::Browser::Firefox,
+        ];
+    });
+    for (path, expected) in [
+        (
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            crate::launch::Browser::Chrome,
+        ),
+        (
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            crate::launch::Browser::Edge,
+        ),
+        (
+            "/usr/lib/firefox/firefox-bin",
+            crate::launch::Browser::Firefox,
+        ),
+        (
+            "/usr/lib/chromium/chromium-bin",
+            crate::launch::Browser::Chromium,
+        ),
+    ] {
+        window.update(|state, tx| {
+            state.window_browser = None;
+            state.select_program(std::path::PathBuf::from(path), tx);
+        });
+        assert_eq!(window.state.window_browser, Some(expected), "{path}");
+    }
+}
+
+#[test]
+fn last_check_does_not_reuse_another_country_probe_on_proxies_page() {
+    let window = open("countries", NORMAL);
+    let source = ekorre_core::SourceView {
+        id: id(99),
+        label: "Decodo residential".into(),
+        scheme: ekorre_core::Scheme::Socks5,
+        username: Some("alice".into()),
+        countries: vec![country("SE")],
+        country_override: None,
+        is_account: true,
+        documented_ports: Vec::new(),
+        last_probe: Some(ekorre_core::ProbeReport {
+            source: id(99),
+            country: Some(country("DE")),
+            tcp: ekorre_core::Check::Works,
+            remote_dns: ekorre_core::Check::Works,
+            udp: ekorre_core::Check::Works,
+            ports: Vec::new(),
+            exit: None,
+            checked_at: window.state.now,
+        }),
+    };
+    let health = crate::ui::countries::Health::of_source(&source, None);
+    assert_eq!(health, crate::ui::countries::Health::Unchecked);
+    assert_eq!(
+        crate::ui::countries::last_check(&window.state, &source, None, health),
+        "not checked"
+    );
+}

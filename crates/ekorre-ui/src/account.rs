@@ -32,6 +32,23 @@ pub struct CustomTemplate {
     pub sticky: CustomForm,
 }
 
+impl CustomTemplate {
+    fn has_control_chars(&self, include_sticky: bool) -> bool {
+        let form_has_control = |form: &CustomForm| {
+            [
+                &form.endpoint.text,
+                &form.username.text,
+                &form.password.text,
+            ]
+            .into_iter()
+            .any(|text| text.chars().any(char::is_control))
+        };
+        self.name.text.chars().any(char::is_control)
+            || form_has_control(&self.rotating)
+            || (include_sticky && form_has_control(&self.sticky))
+    }
+}
+
 pub struct CustomForm {
     pub endpoint: TextEdit,
     pub username: TextEdit,
@@ -146,18 +163,35 @@ impl AccountForm {
     /// The account to send, or the first thing that is wrong with the form. A field that the template
     /// has no use for is not on screen, so it is neither asked for nor sent.
     pub fn build(&self) -> Result<NewAccount, String> {
+        if self.preset.is_none()
+            && self
+                .custom
+                .has_control_chars(self.session == SessionMode::Sticky)
+        {
+            return Err("Template fields cannot contain control characters.".to_owned());
+        }
         let template = self.template();
         if template.name.is_empty() {
             return Err("Enter a provider name.".to_owned());
         }
         let needs_username = template.uses_username();
         let needs_password = template.uses_password();
+        if needs_username && self.username.text.chars().any(char::is_control) {
+            return Err("The username cannot contain control characters.".to_owned());
+        }
         let username = self.username.text.trim();
         if needs_username && username.is_empty() {
             return Err("Enter the username.".to_owned());
         }
         if needs_password && self.password.is_empty() {
             return Err("Enter the password.".to_owned());
+        }
+        if needs_password
+            && self
+                .password
+                .expose_secret(|text| text.chars().any(char::is_control))
+        {
+            return Err("The password cannot contain control characters.".to_owned());
         }
         let username = if needs_username { username } else { "" };
         let spec = self.spec(template, username.to_owned())?;
@@ -406,5 +440,20 @@ mod tests {
         assert!(form.password.is_empty());
         assert!(form.username.text.is_empty());
         assert!(form.countries.is_empty());
+    }
+
+    #[test]
+    fn control_characters_are_rejected_in_custom_template_and_login_fields() {
+        let mut bad_name = custom();
+        bad_name.custom.name = TextEdit::new("My\nprovider");
+        assert!(bad_name.build().is_err());
+
+        let mut bad_endpoint = custom();
+        bad_endpoint.custom.rotating.endpoint = TextEdit::new("gate.example.com:{port}\r");
+        assert!(bad_endpoint.build().is_err());
+
+        let mut bad_password = filled(Some(0));
+        bad_password.password = SecretInput::new("s3\ncret".to_owned());
+        assert!(bad_password.build().is_err());
     }
 }

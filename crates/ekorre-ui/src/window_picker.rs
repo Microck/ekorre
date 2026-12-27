@@ -34,7 +34,20 @@ fn xdotool() -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("xdotool"))
-        .find(|path| path.is_file())
+        .find(|path| crate::launch::is_executable_file(path))
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_proc_exe(path: PathBuf) -> PathBuf {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    const DELETED: &[u8] = b" (deleted)";
+    if let Some(stripped) = path.as_os_str().as_bytes().strip_suffix(DELETED) {
+        let candidate = PathBuf::from(OsStr::from_bytes(stripped));
+        if crate::launch::is_executable_file(&candidate) {
+            return candidate;
+        }
+    }
+    path
 }
 
 #[cfg(target_os = "linux")]
@@ -48,14 +61,19 @@ fn pick_x11(active: impl Fn() -> bool) -> io::Result<Option<PathBuf>> {
     while active() {
         if let Some(status) = child.try_wait()? {
             let output = child.wait_with_output()?;
+            if !status.success() {
+                return Ok(None);
+            }
             let pid = String::from_utf8_lossy(&output.stdout)
                 .trim()
                 .parse::<u32>()
                 .map_err(|_| io::Error::other("This window does not report a local app."))?;
-            if !status.success() || pid == std::process::id() {
+            if pid == std::process::id() {
                 return Ok(None);
             }
-            return std::fs::read_link(format!("/proc/{pid}/exe")).map(Some);
+            return std::fs::read_link(format!("/proc/{pid}/exe"))
+                .map(resolve_proc_exe)
+                .map(Some);
         }
         std::thread::sleep(Duration::from_millis(40));
     }
@@ -156,5 +174,21 @@ mod windows {
             }
             Ok(Some(OsString::from_wide(&path[..len as usize]).into()))
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn resolve_proc_exe_strips_deleted_suffix_when_replacement_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("my-app");
+        std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let deleted = PathBuf::from(format!("{} (deleted)", bin.display()));
+        assert_eq!(resolve_proc_exe(deleted), bin);
     }
 }

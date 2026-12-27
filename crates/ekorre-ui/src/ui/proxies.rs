@@ -62,7 +62,7 @@ pub fn list(s: &State) -> El {
                         "{}, {}, {}",
                         scheme_name(source.scheme),
                         places(source),
-                        last_check(s, source, health)
+                        last_check(s, source, None, health)
                     );
                     source_row(
                         format!("proxy-{}", source.id.short()),

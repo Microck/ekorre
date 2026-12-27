@@ -1,13 +1,48 @@
 //! Per-launch proxy settings. Only the desktop user starts programs.
 use ekorre_core::ipc::Lease;
 use std::{
-    env, fs, io,
-    net::{Ipv4Addr, TcpListener},
-    path::PathBuf,
+    env,
+    fmt::Write as _,
+    fs, io,
+    net::{Ipv4Addr, SocketAddr, TcpListener},
+    path::{Path, PathBuf},
     process::{Child, Command},
-    sync::Arc,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
+
+pub(crate) fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn percent_encode_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
@@ -93,7 +128,7 @@ impl Browser {
             names.iter().map(move |name| dir.join(name))
         });
         paths
-            .find(|p| p.is_absolute() && p.is_file())
+            .find(|p| p.is_absolute() && is_executable_file(p))
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
@@ -151,7 +186,7 @@ pub enum Target {
 
 fn app_command(path: PathBuf, lease: &Lease) -> io::Result<Command> {
     if !path.is_absolute()
-        || !path.is_file()
+        || !is_executable_file(&path)
         || (cfg!(windows)
             && !path
                 .extension()
@@ -160,12 +195,11 @@ fn app_command(path: PathBuf, lease: &Lease) -> io::Result<Command> {
         return Err(io::Error::other("Choose an executable app file."));
     }
     let mut command = Command::new(path);
+    let endpoint = SocketAddr::new(lease.host, lease.port);
     let server = format!(
-        "{}:{}@{}:{}",
-        lease.username,
-        lease.password.expose(),
-        lease.host,
-        lease.port
+        "{}:{}@{endpoint}",
+        percent_encode_userinfo(&lease.username),
+        percent_encode_userinfo(lease.password.expose()),
     );
     for key in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] {
         command.env(key, format!("http://{server}"));
@@ -177,9 +211,48 @@ fn app_command(path: PathBuf, lease: &Lease) -> io::Result<Command> {
     Ok(command)
 }
 
+#[derive(Clone)]
+pub struct LaunchHandle {
+    stop: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<Child>>>,
+    profile_dir: Option<PathBuf>,
+}
+
+impl LaunchHandle {
+    /// Ends the launched program, stops its relay, and removes its temporary profile directory.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        let mut guard = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(child) = guard.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        *guard = None;
+        drop(guard);
+        if let Some(dir) = &self.profile_dir {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
 pub struct Launch {
-    child: Child,
+    stop: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<Child>>>,
     browser: Option<(TempDir, TcpListener, tokio::runtime::Runtime)>,
+}
+
+impl Drop for Launch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let mut guard = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(child) = guard.as_mut()
+            && matches!(child.try_wait(), Ok(None))
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        *guard = None;
+    }
 }
 
 impl Launch {
@@ -200,17 +273,50 @@ impl Launch {
             }
         };
         let child = command.spawn()?;
-        Ok(Self { child, browser })
+        Ok(Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            child: Arc::new(Mutex::new(Some(child))),
+            browser,
+        })
+    }
+
+    pub fn handle(&self) -> LaunchHandle {
+        LaunchHandle {
+            stop: Arc::clone(&self.stop),
+            child: Arc::clone(&self.child),
+            profile_dir: self
+                .browser
+                .as_ref()
+                .map(|(profile, _, _)| profile.path().to_path_buf()),
+        }
+    }
+
+    fn try_wait_child(&self) -> io::Result<Option<std::process::ExitStatus>> {
+        let mut guard = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        match guard.as_mut() {
+            Some(child) => match child.try_wait()? {
+                Some(status) => {
+                    *guard = None;
+                    Ok(Some(status))
+                }
+                None => Ok(None),
+            },
+            None => Ok(None),
+        }
     }
 
     pub fn wait(mut self, lease: Lease) -> io::Result<()> {
-        if let Some((_profile, socket, runtime)) = self.browser {
+        if let Some((_profile, socket, runtime)) = self.browser.take() {
             runtime.block_on(async {
                 let listener = tokio::net::TcpListener::from_std(socket)?;
                 let login = Arc::new(lease);
                 let mut tasks = tokio::task::JoinSet::new();
                 loop {
-                    if let Some(status) = self.child.try_wait()? {
+                    if self.stop.load(Ordering::Acquire) {
+                        tasks.abort_all();
+                        return Ok(());
+                    }
+                    if let Some(status) = self.try_wait_child()? {
                         return if status.success() {
                             Ok(())
                         } else {
@@ -225,13 +331,29 @@ impl Launch {
                     if let Ok(incoming) =
                         timeout(Duration::from_millis(250), listener.accept()).await
                     {
-                        let (socket, _) = incoming?;
-                        tasks.spawn(relay(socket, login.clone()));
+                        match incoming {
+                            Ok((socket, _)) => {
+                                tasks.spawn(relay(socket, login.clone()));
+                            }
+                            Err(_) => {
+                                // Keep the relay alive across transient accept errors such as
+                                // aborted client connections or temporary fd pressure.
+                                tokio::time::sleep(Duration::from_millis(25)).await;
+                            }
+                        }
                     }
                 }
             })
         } else {
-            self.child.wait().map(|_| ())
+            loop {
+                if self.stop.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                if self.try_wait_child()?.is_some() {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
     }
 }
@@ -247,12 +369,18 @@ async fn relay(mut browser: TcpStream, lease: Arc<Lease>) -> io::Result<()> {
         let mut methods = vec![0; browser.read_u8().await? as usize];
         browser.read_exact(&mut methods).await?;
         if !methods.contains(&0) {
+            let _ = browser.write_all(&[5, 0xff]).await;
             return Err(reject());
         }
         browser.write_all(&[5, 0]).await?;
         let mut request = [0; 3];
         browser.read_exact(&mut request).await?;
-        if request != [5, 1, 0] {
+        if request[0] != 5 || request[2] != 0 {
+            return Err(reject());
+        }
+        if request[1] != 1 {
+            // RFC 1928 REP = 0x07 (Command not supported).
+            let _ = browser.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await;
             return Err(reject());
         }
         let mut proxy = TcpStream::connect((lease.host, lease.port)).await?;
@@ -383,5 +511,99 @@ mod tests {
             .await
             .unwrap()
         });
+    }
+
+    #[test]
+    fn app_command_brackets_ipv6_encodes_userinfo_and_checks_unix_exec_bits() {
+        let mut v6 = lease(1080);
+        v6.host = std::net::Ipv6Addr::LOCALHOST.into();
+        v6.username = "u:1@x".into();
+        v6.password = Secret::new("p/w?a#b%");
+        let command = app_command(env::current_exe().unwrap(), &v6).unwrap();
+        let vars: std::collections::BTreeMap<_, _> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().to_lowercase(),
+                    value.and_then(|v| v.to_str()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            vars["https_proxy"],
+            Some("http://u%3A1%40x:p%2Fw%3Fa%23b%25@[::1]:1080")
+        );
+        assert_eq!(
+            vars["all_proxy"],
+            Some("socks5h://u%3A1%40x:p%2Fw%3Fa%23b%25@[::1]:1080")
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let non_exec = dir.path().join("plain");
+            fs::write(&non_exec, b"#!/bin/sh\n").unwrap();
+            fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(!is_executable_file(&non_exec));
+            assert!(app_command(non_exec, &v6).is_err());
+        }
+    }
+
+    #[test]
+    fn relay_sends_rfc_1928_errors_for_unsupported_auth_and_commands() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            timeout(Duration::from_secs(3), async {
+                let local = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = local.local_addr().unwrap();
+                let login = Arc::new(lease(1));
+
+                // Unsupported auth method -> [0x05, 0xff]
+                let mut client = TcpStream::connect(addr).await.unwrap();
+                let task = tokio::spawn(relay(local.accept().await.unwrap().0, login.clone()));
+                client.write_all(&[5, 1, 2]).await.unwrap();
+                let mut reply = [0; 2];
+                client.read_exact(&mut reply).await.unwrap();
+                assert_eq!(reply, [5, 0xff]);
+                assert!(task.await.unwrap().is_err());
+
+                // Unsupported command (UDP ASSOCIATE = 3) -> REP = 0x07
+                let mut client = TcpStream::connect(addr).await.unwrap();
+                let task = tokio::spawn(relay(local.accept().await.unwrap().0, login));
+                client.write_all(&[5, 1, 0]).await.unwrap();
+                assert_eq!(client.read_u16().await.unwrap(), 0x0500);
+                client
+                    .write_all(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0])
+                    .await
+                    .unwrap();
+                let mut cmd_reply = [0; 10];
+                client.read_exact(&mut cmd_reply).await.unwrap();
+                assert_eq!(cmd_reply, [5, 7, 0, 1, 0, 0, 0, 0, 0, 0]);
+                assert!(task.await.unwrap().is_err());
+            })
+            .await
+            .unwrap()
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_handle_stop_terminates_child_and_removes_profile_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("ekorre-profile");
+        fs::create_dir(&profile).unwrap();
+        let child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let handle = LaunchHandle {
+            stop: Arc::new(AtomicBool::new(false)),
+            child: Arc::new(Mutex::new(Some(child))),
+            profile_dir: Some(profile.clone()),
+        };
+        handle.stop();
+        assert!(handle.stop.load(Ordering::Acquire));
+        assert!(!profile.exists());
     }
 }

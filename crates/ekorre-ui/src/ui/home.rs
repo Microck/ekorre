@@ -21,9 +21,7 @@ use crate::{
     model::{Confirm, Daemon, Page, State},
     service::{Snapshot, Task},
     setup::Change,
-    status::{
-        CAP_WARNING, cap_warning, closed_ports, cost, exit_country, month_usage, refused_ports,
-    },
+    status::{cap_warning, closed_ports, cost, exit_country, month_usage, refused_ports},
     theme::{
         ACCOUNT, ALERT, CHEVRON_UP, GEAR, Look, PROXIES, REFRESH, SLIDERS, StatusColors, WIFI,
         theme,
@@ -657,7 +655,7 @@ fn usage(s: &State, online: &Snapshot) -> Option<El> {
     if let Some(part) = part {
         let color = if usage.cap_reached() {
             t.danger_indicator
-        } else if part >= CAP_WARNING {
+        } else if cap_warning(usage).is_some() {
             t.warning_indicator
         } else {
             t.success_indicator

@@ -82,12 +82,17 @@ fn status_line(banner: &Banner) -> String {
 
 /// Closing the program leaves the daemon tunnel intact, but ends any open separate windows.
 fn quit_label(state: &State) -> &'static str {
+    let has_windows = !state.launches.is_empty();
     match state.online().map(|online| online.status.protection) {
-        Some(Protection::FullDevice | Protection::ProxyAwareAppsOnly) => "Quit and stay connected",
-        Some(Protection::Blocking) => "Quit and keep blocking",
-        Some(Protection::None) | None if !state.launches.is_empty() => {
-            "Quit and end separate windows"
+        Some(Protection::FullDevice | Protection::ProxyAwareAppsOnly) if has_windows => {
+            "Quit, stay connected, and end separate windows"
         }
+        Some(Protection::FullDevice | Protection::ProxyAwareAppsOnly) => "Quit and stay connected",
+        Some(Protection::Blocking) if has_windows => {
+            "Quit, keep blocking, and end separate windows"
+        }
+        Some(Protection::Blocking) => "Quit and keep blocking",
+        Some(Protection::None) | None if has_windows => "Quit and end separate windows",
         Some(Protection::None) | None => "Quit",
     }
 }
