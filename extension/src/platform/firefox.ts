@@ -1,7 +1,7 @@
 /** Firefox asks the extension about every request, through `proxy.onRequest`. */
 
 import type { Prepared, Route } from "../route.ts";
-import { isIpv4 } from "../shared/import.ts";
+import { canonicalHost, isIpv4 } from "../shared/import.ts";
 import type { Credentials, UpstreamProxy } from "../shared/value.ts";
 import type { Platform } from "./platform.ts";
 
@@ -46,13 +46,19 @@ function proxyInfo(route: Extract<Route, { kind: "proxy" }>): ProxyInfo {
       login && scheme === "https" ? { proxyAuthorizationHeader: basicAuth(login) } : {};
     return { type: scheme, host, port, ...header, ...isolation };
   }
+  // SOCKS4a carries only a username (user ID), never a password.
+  const auth = login
+    ? scheme === "socks5"
+      ? { username: login.username, password: login.password }
+      : { username: login.username }
+    : {};
   return {
     type: scheme === "socks5" ? "socks" : "socks4",
     host,
     port,
     // Firefox would look names up itself, which shows every website to the local network.
     proxyDNS: true,
-    ...login,
+    ...auth,
     ...isolation,
   };
 }
@@ -82,7 +88,7 @@ export function proxyLoginHeader(route: Route, proxy: RequestProxy | null): stri
     route.kind === "proxy" &&
     (route.scheme === "http" || route.scheme === "https") &&
     proxy?.type === route.scheme &&
-    proxy.host === route.host &&
+    canonicalHost(proxy.host) === canonicalHost(route.host) &&
     proxy.port === route.port;
   return isForProxy && route.login ? basicAuth(route.login) : null;
 }
@@ -130,12 +136,18 @@ export class FirefoxPlatform implements Platform {
     );
     browser.webRequest.onBeforeSendHeaders.addListener(
       async ({ proxyInfo, requestHeaders }) => {
-        await ready();
+        try {
+          await ready();
+        } catch {
+          return {};
+        }
         const login = proxyLoginHeader(this.#route, proxyInfo);
         if (login === null) {
           return {};
         }
-        const others = requestHeaders.filter(({ name }) => !/^proxy-authorization$/i.test(name));
+        const others = (requestHeaders ?? []).filter(
+          ({ name }) => !/^proxy-authorization$/i.test(name),
+        );
         return { requestHeaders: [...others, { name: "Proxy-Authorization", value: login }] };
       },
       { urls: ["<all_urls>"] },

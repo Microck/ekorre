@@ -4,7 +4,7 @@ import { isPort, isRecord } from "./native/protocol.ts";
 import type { Choice, Prepared } from "./route.ts";
 import { isCountryCode } from "./shared/countries.ts";
 import type { CountryCode } from "./shared/countries.ts";
-import { isHost, parseList, proxyKey } from "./shared/import.ts";
+import { canonicalHost, isHost, parseList, proxyKey } from "./shared/import.ts";
 import type { ParsedRow } from "./shared/import.ts";
 import { TemplateError, readProviderLine, resolveAccount, validateAccount } from "./shared/template.ts";
 import type { EndpointTemplate, ProviderAccount, ProviderTemplate } from "./shared/template.ts";
@@ -60,9 +60,14 @@ export function addProxies(
 ): ImportResult {
   const known = new Set(saved.proxies.map(proxyKey));
   const added = parseList(list.text, list.scheme).flatMap(({ outcome }: ParsedRow) => {
-    if (outcome.type !== "parsed" || known.has(proxyKey(outcome))) {
+    if (outcome.type !== "parsed") {
       return [];
     }
+    const key = proxyKey(outcome);
+    if (known.has(key)) {
+      return [];
+    }
+    known.add(key);
     const { scheme, host, port, credentials } = outcome;
     const id = crypto.randomUUID();
     return [{ id, scheme, host, port, credentials, country: list.country }];
@@ -78,10 +83,15 @@ export function addAccount(saved: Saved, account: ProviderAccount): Saved {
 
 /** Removing the proxy in use blocks traffic. It must not send it out directly. */
 export function removeSource(saved: Saved, id: string): Saved {
+  const prefix = `${id}/`;
+  const sessions = Object.fromEntries(
+    Object.entries(saved.sessions).filter(([key]) => !key.startsWith(prefix)),
+  );
   return {
     ...saved,
     proxies: saved.proxies.filter((proxy) => proxy.id !== id),
     accounts: saved.accounts.filter((account) => account.id !== id),
+    sessions,
   };
 }
 
@@ -101,7 +111,7 @@ export function resolveChoice(
   }
   const account = saved.accounts.find(({ id }) => id === choice.source);
   const { country } = choice;
-  if (!account || !country) {
+  if (!account || !country || !account.countries.includes(country)) {
     return { problem: "This proxy was removed. Choose another one." };
   }
   const session = saved.sessions[sessionKey(account.id, country)];
@@ -182,7 +192,7 @@ function readProxy(value: unknown): OwnProxy | null {
     isPort(port) &&
     credentials !== undefined &&
     (country === null || isCountryCode(country))
-    ? { id, scheme, host, port, credentials, country }
+    ? { id, scheme, host: canonicalHost(host), port, credentials, country }
     : null;
 }
 
@@ -194,9 +204,15 @@ function readCredentials(value: unknown): Credentials | null | undefined {
     return undefined;
   }
   const { username, password } = value;
-  return typeof username === "string" && typeof password === "string"
-    ? { username, password }
-    : undefined;
+  if (typeof username !== "string" || typeof password !== "string") {
+    return undefined;
+  }
+  // Empty credentials must be represented as `null`, and control characters are forbidden.
+  // oxlint-disable-next-line no-control-regex -- finding control characters is the purpose
+  if ((username === "" && password === "") || /[\u0000-\u001F\u007F]/.test(username + password)) {
+    return undefined;
+  }
+  return { username, password };
 }
 
 function readAccount(value: unknown): OwnAccount | null {

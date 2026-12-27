@@ -3,7 +3,7 @@ import { isPort } from "../native/protocol.ts";
 import { countryName, isCountryCode } from "../shared/countries.ts";
 import { parseList } from "../shared/import.ts";
 import type { ParsedRow } from "../shared/import.ts";
-import { PROVIDER_PRESETS, readProviderLine, usesPassword, usesPort, usesUsername } from "../shared/template.ts";
+import { PROVIDER_PRESETS, readProviderLine, usesPassword, usesPortFor, usesUsername } from "../shared/template.ts";
 import type { ProviderAccount, ProviderTemplate } from "../shared/template.ts";
 import { SCHEMES } from "../shared/value.ts";
 import type { Scheme } from "../shared/value.ts";
@@ -255,13 +255,15 @@ function showTemplate(): void {
   sticky.disabled = !template?.sticky;
   // While someone types a template it is often not readable, and the fields stay as they were.
   if (template) {
+    const session = template.sticky && sticky.checked ? "sticky" : "rotating";
     showField(usernameField, usesUsername(template));
     showField(passwordField, usesPassword(template));
-    showField(portField, usesPort(template));
+    showField(portField, usesPortFor(template, session));
   }
 }
 
 providers.addEventListener("change", showTemplate);
+sticky.addEventListener("change", showTemplate);
 customTemplate.addEventListener("input", showTemplate);
 accountForm.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -289,7 +291,8 @@ function readAccountForm(): ProviderAccount | Correction {
       message: `"${read.unknown}" is not a two-letter country code. Use codes like SE, DE.`,
     };
   }
-  const port = usesPort(template) ? Number(portField.value) : null;
+  const session = template.sticky && sticky.checked ? "sticky" : "rotating";
+  const port = usesPortFor(template, session) ? Number(portField.value) : null;
   if (port !== null && !isPort(port)) {
     return { field: portField, message: "Port must be a number from 1 to 65535." };
   }
@@ -340,7 +343,8 @@ async function saveBackup(): Promise<void> {
   }
   const url = URL.createObjectURL(new Blob([reply.text], { type: "application/json" }));
   make("a", { href: url, download: "ekorre-backup.json" }).click();
-  URL.revokeObjectURL(url);
+  // Keep the blob URL alive long enough for the browser to start the download.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function restore(): Promise<void> {

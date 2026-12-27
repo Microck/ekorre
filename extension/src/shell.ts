@@ -31,18 +31,22 @@ export function browserShell(publish: (view: View) => void): Shell {
       await chrome.storage.local.set({ [SAVED_KEY]: saved });
     },
     async setWebRtcPolicy(policy) {
-      // Firefox has a value that Chromium's types do not know.
-      const setting = chrome.privacy.network
-        .webRTCIPHandlingPolicy as chrome.types.ChromeSetting<string>;
-      if (policy === null) {
-        await setting.clear({});
-        return null;
+      const problem =
+        "Another extension or a policy controls WebRTC, so websites may see your public IP address.";
+      try {
+        // Firefox has a value that Chromium's types do not know.
+        const setting = chrome.privacy.network
+          .webRTCIPHandlingPolicy as chrome.types.ChromeSetting<string>;
+        if (policy === null) {
+          await setting.clear({});
+          return null;
+        }
+        await setting.set({ value: policy });
+        const { value } = await setting.get({});
+        return value === policy ? null : problem;
+      } catch {
+        return policy === null ? null : problem;
       }
-      await setting.set({ value: policy });
-      const { value } = await setting.get({});
-      return value === policy
-        ? null
-        : "Another extension or a policy controls WebRTC, so websites may see your public IP address.";
     },
     coversPrivateWindows: () => chrome.extension.isAllowedIncognitoAccess(),
     async showIcon(situation, title) {

@@ -6,10 +6,10 @@ import { isSameChoice } from "../src/route.ts";
 import type { Choice, Situation } from "../src/route.ts";
 import { COUNTRIES } from "../src/shared/countries.ts";
 import { parseList } from "../src/shared/import.ts";
-import { PROVIDER_PRESETS } from "../src/shared/template.ts";
+import { PROVIDER_PRESETS, readProviderLine, usesPortFor, validateAccount, validateTemplate } from "../src/shared/template.ts";
 import type { ProviderAccount, ProviderTemplate } from "../src/shared/template.ts";
 import { isMasked } from "../src/shell.ts";
-import { EMPTY, addAccount, addProxies, readBackup, resolveChoice, writeBackup } from "../src/store.ts";
+import { EMPTY, addAccount, addProxies, readBackup, removeSource, resolveChoice, writeBackup } from "../src/store.ts";
 import {
   connectChoice,
   describeRow,
@@ -384,4 +384,92 @@ test("a provider with few ports is announced", () => {
     "Decodo residential opens only ports 80 and 443 by default. Sites on other ports may not load.",
   );
   expect(portNotice({ ...ACCOUNT.template, documented_ports: [] })).toBe("");
+});
+
+describe("import, template, backup, and UI edge cases (#35)", () => {
+  test("parseList splits bare CR, collapses identical ambiguous readings, rejects URL path-@, and canonicalizes IPv6", () => {
+    expect(parseList("203.0.113.7:8080\r203.0.113.8:8080", "http")).toHaveLength(2);
+    const same = parseList("1.2.3.4:8080:1.2.3.4:8080", "http");
+    expect(same[0]?.outcome.type).toBe("parsed");
+    const hijacked = parseList("http://good.example:8080/foo@evil.example:9090", "http");
+    expect(hijacked[0]?.outcome.type).toBe("invalid");
+    const v6 = parseList("[2001:0db8::0007]:8080\n[2001:db8::7]:8080", "http");
+    expect(v6[0]?.outcome).toMatchObject({ type: "parsed", host: "2001:db8::7" });
+    const batch = addProxies(EMPTY, {
+      text: "[2001:0db8::0007]:8080\n[2001:db8::7]:8080",
+      scheme: "http",
+      country: null,
+    });
+    expect(batch.added).toBe(1);
+    expect(batch.saved.proxies).toHaveLength(1);
+  });
+
+  test("removeSource prunes sessions and resolveChoice checks account.countries", () => {
+    const withAccount = addAccount(EMPTY, ACCOUNT);
+    const id = withAccount.accounts[0]?.id ?? "";
+    const withSession = { ...withAccount, sessions: { [`${id}/SE`]: "abcd1234", "other/DE": "99999999" } };
+    expect(removeSource(withSession, id).sessions).toEqual({ "other/DE": "99999999" });
+    expect("problem" in resolveChoice(withAccount, { via: "own", source: id, country: "US" })).toBe(true);
+  });
+
+  test("validateTemplate and validateAccount reject equivalent IPv6 sticky endpoints, control chars, and duplicate countries", () => {
+    const fakeSticky: ProviderTemplate = {
+      ...SPLIT_TEMPLATE,
+      schemes: ["http"],
+      rotating: { endpoint: "[2001:0db8::1]:8000", username: "{username}", password: "{password}" },
+      sticky: { endpoint: "[2001:db8::1]:8000", username: "{username}", password: "{password}" },
+    };
+    expect(() => validateTemplate(fakeSticky)).toThrow();
+    expect(() => validateAccount({ ...ACCOUNT, username: "alice\n" })).toThrow();
+    expect(() => validateAccount({ ...ACCOUNT, countries: ["SE", "SE"] })).toThrow();
+    expect(() => validateAccount({ ...ACCOUNT, username: "" })).toThrow();
+    const portStickyOnly: ProviderTemplate = {
+      ...SPLIT_TEMPLATE,
+      schemes: ["http"],
+      rotating: { endpoint: "gw.example.com:823", username: "{username}", password: "{password}" },
+      sticky: { endpoint: "gw.example.com:{port}", username: "{username}", password: "{password}" },
+    };
+    expect(usesPortFor(portStickyOnly, "rotating")).toBe(false);
+    expect(usesPortFor(portStickyOnly, "sticky")).toBe(true);
+  });
+
+  test("readCountries and readProviderLine ignore non-ASCII sharp-s uppercasing", () => {
+    expect(readCountries("ß")).toEqual({ unknown: "ß" });
+    const line = readProviderLine({
+      scheme: "http",
+      host: "gate.decodo.com",
+      port: 7000,
+      credentials: { username: "user-alice-country-ß", password: "pw" },
+    });
+    expect(line).toBeNull();
+  });
+
+  test("connectChoice drops a removed desktop country once desktopCountries has loaded", () => {
+    const base: View = {
+      situation: { kind: "off" },
+      choice: { via: "desktop", country: "FR" },
+      sources: [],
+      desktopCountries: ["DE", "SE"],
+      blockWebRtc: false,
+      webRtcProblem: null,
+      isLoginRejected: false,
+      coversPrivateWindows: true,
+    };
+    expect(connectChoice(base)).toEqual({ via: "desktop", country: "DE" });
+    expect(connectChoice({ ...base, desktopCountries: null })).toEqual({ via: "desktop", country: "FR" });
+  });
+
+  test("readBackup rejects empty credentials objects and control characters", () => {
+    const raw = JSON.parse(writeBackup(addProxies(EMPTY, { text: "203.0.113.7:8080", scheme: "http", country: null }).saved)) as {
+      proxies: Array<Record<string, unknown>>;
+    };
+    const [first] = raw.proxies;
+    if (!first) {
+      throw new Error("expected proxy in backup");
+    }
+    first["credentials"] = { username: "", password: "" };
+    expect(() => readBackup(JSON.stringify(raw))).toThrow();
+    first["credentials"] = { username: "alice\r\n", password: "pw" };
+    expect(() => readBackup(JSON.stringify(raw))).toThrow();
+  });
 });

@@ -74,7 +74,7 @@ export function readHostMessage(value: unknown): HostMessage | null {
     return event && { kind: "event", event };
   }
   const { kind, id, outcome } = value;
-  if (kind !== "response" || typeof id !== "number" || !isRecord(outcome)) {
+  if (kind !== "response" || !isNonNegInt(id) || !isRecord(outcome)) {
     return null;
   }
   if (isRecord(outcome["error"])) {
@@ -115,7 +115,7 @@ function readResponse(value: unknown): HostResponse | null {
     case "welcome": {
       const desktop = readDesktop(value["desktop"]);
       const { protocol } = value;
-      return desktop && typeof protocol === "number" ? { type: "welcome", protocol, desktop } : null;
+      return desktop && isU32(protocol) ? { type: "welcome", protocol, desktop } : null;
     }
     case "countries": {
       const { countries } = value;
@@ -165,6 +165,14 @@ function readLease(value: unknown): Lease | null {
     typeof password === "string"
     ? { id, country, host, port, username, password }
     : null;
+}
+
+function isNonNegInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isU32(value: unknown): value is number {
+  return isNonNegInt(value) && value <= 0xff_ff_ff_ff;
 }
 
 export function isPort(value: unknown): value is number {

@@ -123,8 +123,14 @@ export class RememberedLogins {
     await this.#change((all, run) => ({ ...all, [proxy]: { login, run } }));
   }
 
-  async remove(proxy: string): Promise<void> {
-    await this.#change(({ [proxy]: _, ...others }) => others);
+  async remove(proxy: string, expectedLogin?: string): Promise<void> {
+    await this.#change((all) => {
+      if (expectedLogin !== undefined && all[proxy]?.login !== expectedLogin) {
+        return all;
+      }
+      const { [proxy]: _, ...others } = all;
+      return others;
+    });
   }
 
   async browserStarted(): Promise<void> {
@@ -185,10 +191,15 @@ export class ChromiumPlatform implements Platform {
       await chrome.proxy.settings.clear({ scope: "regular" });
       return;
     }
-    // The setting outlives the service worker. Writing it again would break requests in flight.
+    // The setting outlives the service worker. Writing it again would break requests in flight,
+    // but only when the active config actually enforces this exact mandatory PAC script.
     const { value, levelOfControl } = await chrome.proxy.settings.get({});
-    const current = (value).pacScript?.data;
-    if (current === wanted && levelOfControl === "controlled_by_this_extension") {
+    const isApplied =
+      levelOfControl === "controlled_by_this_extension" &&
+      value.mode === "pac_script" &&
+      value.pacScript?.mandatory === true &&
+      value.pacScript.data === wanted;
+    if (isApplied) {
       return;
     }
     if (route.kind === "proxy" && route.login) {
@@ -215,11 +226,12 @@ export class ChromiumPlatform implements Platform {
     if (route.kind !== "proxy" || !route.login) {
       return;
     }
+    const fp = await fingerprint(route.login);
     if (isAccepted) {
-      await this.#logins.add(loginKey(route), await fingerprint(route.login));
+      await this.#logins.add(loginKey(route), fp);
     } else {
-      // Chromium drops a login that the proxy turned down.
-      await this.#logins.remove(loginKey(route));
+      // Chromium drops a login that the proxy turned down; never remove a newer country's login.
+      await this.#logins.remove(loginKey(route), fp);
     }
   }
 

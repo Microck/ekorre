@@ -18,7 +18,18 @@ export function startBackground(
   makePlatform: (ready: () => Promise<void>) => Platform,
 ): Controller {
   const pages = new Set<chrome.runtime.Port>();
-  const publish = (view: View): void => pages.forEach((page) => page.postMessage(view));
+  const deliver = (page: chrome.runtime.Port, view: View): void => {
+    try {
+      page.postMessage(view);
+    } catch {
+      pages.delete(page);
+    }
+  };
+  const publish = (view: View): void => {
+    for (const page of Array.from(pages)) {
+      deliver(page, view);
+    }
+  };
   const pairing = new Pairing({
     connect: () => chrome.runtime.connectNative(HOST_NAME),
     lastError: () => chrome.runtime.lastError?.message,
@@ -39,7 +50,7 @@ export function startBackground(
       void controller.setPageOpen(pages.size > 0);
     });
     if (controller.view) {
-      page.postMessage(controller.view);
+      deliver(page, controller.view);
     }
     void controller.setPageOpen(true);
   });

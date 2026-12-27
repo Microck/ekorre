@@ -3,7 +3,7 @@ import { ProxyAuth } from "../src/auth.ts";
 import type { Challenge } from "../src/auth.ts";
 import type { LeaseState, Link } from "../src/native/pairing.ts";
 import type { DesktopStatus } from "../src/native/protocol.ts";
-import { RememberedLogins, chromiumProblem, pacScript, pickHost } from "../src/platform/chromium.ts";
+import { ChromiumPlatform, RememberedLogins, chromiumProblem, pacScript, pickHost } from "../src/platform/chromium.ts";
 import { answerRequest, isLocal, proxyLoginHeader } from "../src/platform/firefox.ts";
 import { decide } from "../src/route.ts";
 import type { ProxyRoute, Route } from "../src/route.ts";
@@ -329,5 +329,96 @@ describe("a login prompt", () => {
     const route: Route = { ...PROXY, host: "2001:db8::7" };
     const challenger = { host: "[2001:db8::7]", port: 7000 };
     expect(new ProxyAuth().answer(route, challenge({ challenger })).kind).toBe("login");
+  });
+
+  test("matches uppercase and non-canonical IPv6 challengers", () => {
+    const v6: Route = { ...PROXY, host: "2001:0db8:0000:0000::7" };
+    expect(new ProxyAuth().answer(v6, challenge({ challenger: { host: "[2001:db8::7]", port: 7000 } })).kind).toBe("login");
+    expect(new ProxyAuth().answer(PROXY, challenge({ challenger: { host: "GATE.EXAMPLE.COM", port: 7000 } })).kind).toBe("login");
+  });
+});
+
+describe("Chromium platform enforcement (#33)", () => {
+  test("RememberedLogins survives a rejected operation and guards stale remove()", async () => {
+    let shouldFail = true;
+    const base = new MemoryStore();
+    const flaky = {
+      get: async () => {
+        if (shouldFail) {
+          shouldFail = false;
+          throw new Error("transient storage failure");
+        }
+        return base.get();
+      },
+      set: (items: Parameters<MemoryStore["set"]>[0]) => base.set(items),
+    };
+    const logins = new RememberedLogins(flaky, new MemoryStore());
+    await expect(logins.add("http://first:1", "alice")).rejects.toThrow("transient storage failure");
+    await logins.add("http://gate:7000", "country-b");
+    // A stale rejection for country-a must not evict country-b's remembered login.
+    await logins.remove("http://gate:7000", "country-a");
+    expect(await logins.read()).toEqual({ "http://gate:7000": "country-b" });
+    await logins.remove("http://gate:7000", "country-b");
+    expect(await logins.read()).toEqual({});
+  });
+
+  test("ChromiumPlatform re-applies PAC when existing setting is direct or non-mandatory", async () => {
+    const sets: Array<chrome.types.ChromeSettingSetDetails<chrome.proxy.ProxyConfig>> = [];
+    const prev = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+    const script = pacScript({ kind: "blocked" }) ?? "";
+    Object.defineProperty(globalThis, "chrome", {
+      configurable: true,
+      writable: true,
+      value: {
+        storage: {
+          local: new MemoryStore(),
+          session: new MemoryStore(),
+        },
+        proxy: {
+          settings: {
+            get: async () => ({
+              levelOfControl: "controlled_by_this_extension",
+              value: { mode: "direct", pacScript: { data: script, mandatory: false } },
+            }),
+            set: async (details: chrome.types.ChromeSettingSetDetails<chrome.proxy.ProxyConfig>) => {
+              sets.push(details);
+            },
+            clear: async () => {},
+          },
+        },
+      },
+    });
+    try {
+      const platform = new ChromiumPlatform();
+      await platform.apply({ kind: "blocked" });
+      expect(sets).toHaveLength(1);
+      expect(sets[0]?.value).toEqual({
+        mode: "pac_script",
+        pacScript: { data: script, mandatory: true },
+      });
+    } finally {
+      if (prev) {
+        Object.defineProperty(globalThis, "chrome", prev);
+      } else {
+        Reflect.deleteProperty(globalThis, "chrome");
+      }
+    }
+  });
+});
+
+describe("Firefox proxy edge cases (#35)", () => {
+  test("SOCKS4 omits password while preserving username", () => {
+    const answer = answerRequest({ ...PROXY, scheme: "socks4" }, "https://example.com/");
+    expect(Array.isArray(answer)).toBe(true);
+    if (Array.isArray(answer)) {
+      expect(answer[0]).toMatchObject({ type: "socks4", username: "alice" });
+      expect("password" in answer[0]).toBe(false);
+    }
+  });
+
+  test("proxyLoginHeader matches uppercase and non-canonical IPv6 hosts", () => {
+    const v6: Route = { ...PROXY, host: "2001:0db8::7" };
+    expect(proxyLoginHeader(v6, { type: "http", host: "[2001:db8::7]", port: 7000 })).toBe("Basic YWxpY2U6czNjcmV0");
+    expect(proxyLoginHeader(PROXY, { type: "http", host: "GATE.EXAMPLE.COM", port: 7000 })).toBe("Basic YWxpY2U6czNjcmV0");
   });
 });

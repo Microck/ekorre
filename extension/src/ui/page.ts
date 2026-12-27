@@ -48,9 +48,19 @@ export async function send(command: Command): Promise<Reply> {
   return reply;
 }
 
-/** Calls `show` now and after every change. Connects again when the browser restarts the script. */
-export function watchView(show: (view: View) => void): void {
+const RECONNECT_DELAYS = [250, 500, 1000, 2000, 5000] as const;
+
+/** Calls `show` now and after every change. Connects again with backoff when the script restarts. */
+export function watchView(show: (view: View) => void, attempt = 0): void {
   const port = chrome.runtime.connect({ name: VIEW_PORT });
-  port.onMessage.addListener(show);
-  port.onDisconnect.addListener(() => watchView(show));
+  let received = false;
+  port.onMessage.addListener((view: View) => {
+    received = true;
+    show(view);
+  });
+  port.onDisconnect.addListener(() => {
+    const nextAttempt = received ? 0 : attempt + 1;
+    const delay = RECONNECT_DELAYS[Math.min(nextAttempt, RECONNECT_DELAYS.length - 1)] ?? 5000;
+    setTimeout(() => watchView(show, nextAttempt), delay);
+  });
 }

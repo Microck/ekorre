@@ -91,6 +91,10 @@ export class FakeDesktop {
     }
   }
 
+  releaseOne(): void {
+    this.#held.shift()?.();
+  }
+
   #forget(): void {
     this.#listeners = null;
     this.openLeases.clear();
