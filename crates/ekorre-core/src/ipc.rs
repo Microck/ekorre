@@ -53,7 +53,7 @@ pub enum Outcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case", from = "WireRequest")]
 #[expect(
     clippy::large_enum_variant,
     reason = "requests are handled one at a time"
@@ -131,6 +131,132 @@ pub enum Request {
         mode: crate::SessionMode,
         minutes: Option<u16>,
     },
+}
+
+/// Mirror of [`Request`] whose empty variants carry `{}` so serde honours `deny_unknown_fields`
+/// (serde ignores `deny_unknown_fields` on unit enum variants).
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "mirrors Request for strict deserialization"
+)]
+enum WireRequest {
+    Hello {
+        protocol: u32,
+    },
+    Subscribe {},
+    GetStatus {},
+    Connect {
+        country: CountryCode,
+    },
+    Disconnect {},
+    SignInToNetwork {
+        minutes: u8,
+    },
+    ListCountries {},
+    ListSources {},
+    ListTemplates {},
+    Import {
+        text: Secret,
+        default_scheme: Scheme,
+        country: Option<CountryCode>,
+        dry_run: bool,
+    },
+    AddAccount {
+        account: NewAccount,
+    },
+    RemoveSource {
+        source: SourceId,
+    },
+    SetCountry {
+        source: SourceId,
+        country: Option<CountryCode>,
+    },
+    Probe {
+        source: SourceId,
+        country: Option<CountryCode>,
+    },
+    GetUsage {},
+    GetSettings {},
+    SetSettings {
+        settings: Settings,
+    },
+    ExportConfig {
+        include_secrets: bool,
+    },
+    ImportConfig {
+        document: ConfigExport,
+    },
+    OpenLease {
+        country: CountryCode,
+    },
+    CloseLease {
+        lease: Uuid,
+    },
+    CheckForUpdate {},
+    PrepareUpdate {},
+    InstallUpdate {
+        version: String,
+    },
+    ChangeSession {
+        source: SourceId,
+        country: CountryCode,
+        mode: crate::SessionMode,
+        minutes: Option<u16>,
+    },
+}
+
+impl From<WireRequest> for Request {
+    fn from(wire: WireRequest) -> Self {
+        match wire {
+            WireRequest::Hello { protocol } => Self::Hello { protocol },
+            WireRequest::Subscribe {} => Self::Subscribe,
+            WireRequest::GetStatus {} => Self::GetStatus,
+            WireRequest::Connect { country } => Self::Connect { country },
+            WireRequest::Disconnect {} => Self::Disconnect,
+            WireRequest::SignInToNetwork { minutes } => Self::SignInToNetwork { minutes },
+            WireRequest::ListCountries {} => Self::ListCountries,
+            WireRequest::ListSources {} => Self::ListSources,
+            WireRequest::ListTemplates {} => Self::ListTemplates,
+            WireRequest::Import {
+                text,
+                default_scheme,
+                country,
+                dry_run,
+            } => Self::Import {
+                text,
+                default_scheme,
+                country,
+                dry_run,
+            },
+            WireRequest::AddAccount { account } => Self::AddAccount { account },
+            WireRequest::RemoveSource { source } => Self::RemoveSource { source },
+            WireRequest::SetCountry { source, country } => Self::SetCountry { source, country },
+            WireRequest::Probe { source, country } => Self::Probe { source, country },
+            WireRequest::GetUsage {} => Self::GetUsage,
+            WireRequest::GetSettings {} => Self::GetSettings,
+            WireRequest::SetSettings { settings } => Self::SetSettings { settings },
+            WireRequest::ExportConfig { include_secrets } => Self::ExportConfig { include_secrets },
+            WireRequest::ImportConfig { document } => Self::ImportConfig { document },
+            WireRequest::OpenLease { country } => Self::OpenLease { country },
+            WireRequest::CloseLease { lease } => Self::CloseLease { lease },
+            WireRequest::CheckForUpdate {} => Self::CheckForUpdate,
+            WireRequest::PrepareUpdate {} => Self::PrepareUpdate,
+            WireRequest::InstallUpdate { version } => Self::InstallUpdate { version },
+            WireRequest::ChangeSession {
+                source,
+                country,
+                mode,
+                minutes,
+            } => Self::ChangeSession {
+                source,
+                country,
+                mode,
+                minutes,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

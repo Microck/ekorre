@@ -722,3 +722,68 @@ fn only_a_disputed_exit_names_another_country() {
     assert_eq!(seen(None, CountryVerdict::Unknown), None);
     assert_eq!(connected(None).disputed_country(), None);
 }
+
+#[test]
+fn data_cap_reached_is_not_escaped_by_recheck_or_sign_in() {
+    let mut daemon = Daemon::blocked(Input::CapReached);
+    daemon.assert_ignores(Input::Recheck);
+    daemon.assert_ignores(Input::SignIn {
+        until: UnixMillis(NOW.0 + 300_000),
+    });
+}
+
+#[test]
+fn fatal_startup_errors_stay_fatal_across_disconnect_and_firewall_failure() {
+    for reason in [
+        ErrorReason::ConfigUnreadable {
+            detail: "bad json".into(),
+        },
+        ErrorReason::SecretStoreFailed {
+            detail: "locked".into(),
+        },
+    ] {
+        let mut daemon = Daemon {
+            machine: Machine::failed(reason.clone()),
+            settings: block_when_disconnected(),
+        };
+        daemon.assert_ignores(Input::FirewallFailed {
+            detail: "nft error".into(),
+        });
+        assert_eq!(daemon.send(Input::Disconnect), [Effect::CloseTunnel]);
+        assert_eq!(daemon.send(Input::TornDown), [Effect::ReleaseFirewall]);
+        assert_eq!(daemon.state(), &TunnelState::Error { reason });
+        daemon.assert_ignores(Input::Connect {
+            country: country("SE"),
+        });
+    }
+}
+
+#[test]
+fn turning_off_idle_block_while_apply_block_is_in_flight_releases_firewall() {
+    let mut daemon = Daemon::new(Settings::default());
+    daemon.settings = block_when_disconnected();
+    assert_eq!(daemon.send(Input::SettingsChanged), [Effect::ApplyBlock]);
+    let in_flight = daemon.attempt();
+    assert_eq!(daemon.state(), &idle(false));
+
+    daemon.settings = Settings::default();
+    assert_eq!(
+        daemon.send(Input::SettingsChanged),
+        [Effect::ReleaseFirewall]
+    );
+    assert!(daemon.attempt() > in_flight);
+    daemon.assert_ignores(Input::FirewallReady { attempt: in_flight });
+    assert_eq!(daemon.state(), &idle(false));
+}
+
+#[test]
+fn sign_in_is_ignored_in_system_proxy_mode() {
+    let mut daemon = Daemon::new(Settings {
+        mode: Mode::SystemProxy,
+        ..Settings::default()
+    });
+    daemon.connect_to(ConnectStage::ResolvingGateway);
+    daemon.assert_ignores(Input::SignIn {
+        until: UnixMillis(NOW.0 + 300_000),
+    });
+}

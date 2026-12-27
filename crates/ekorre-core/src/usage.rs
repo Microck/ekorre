@@ -41,10 +41,31 @@ impl ByteCount {
 
 /// A calendar month in UTC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawMonth")]
 pub struct Month {
     pub year: i32,
     pub month: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMonth {
+    year: i32,
+    month: u8,
+}
+
+impl TryFrom<RawMonth> for Month {
+    type Error = &'static str;
+
+    fn try_from(raw: RawMonth) -> Result<Self, Self::Error> {
+        if !(1..=12).contains(&raw.month) {
+            return Err("month must be between 1 and 12");
+        }
+        Ok(Self {
+            year: raw.year,
+            month: raw.month,
+        })
+    }
 }
 
 impl From<UnixMillis> for Month {

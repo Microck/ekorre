@@ -436,3 +436,48 @@ fn every_valid_configuration_fits_the_replies_about_it() {
         }
     }
 }
+
+#[test]
+fn static_proxy_empty_username_roundtrips_and_control_chars_are_rejected() {
+    let empty_user = StaticProxy {
+        id: id(),
+        scheme: Scheme::Http,
+        host: "203.0.113.7".into(),
+        port: 8080,
+        username: Some(String::new()),
+        country: None,
+    };
+    let resolved = empty_user.resolve(None, None);
+    assert_eq!(resolved.credentials, None);
+    let uri = resolved.to_uri();
+    assert_eq!(uri, "http://203.0.113.7:8080");
+
+    let bad = Config {
+        sources: vec![ProxySource::Static(StaticProxy {
+            username: Some("alice\r\n".into()),
+            ..empty_user
+        })],
+        ..Config::default()
+    };
+    assert!(matches!(bad.validate(), Err(ConfigError::BadUsername(_))));
+
+    let url = CheckUrl::parse("https://[0:0::1]:8443/ip").unwrap();
+    assert_eq!(url.host(), "::1");
+    assert_eq!(url.authority(), "[::1]:8443");
+
+    let export = ConfigExport {
+        config: Config {
+            sources: vec![ProxySource::Static(StaticProxy {
+                id: id(),
+                scheme: Scheme::Http,
+                host: "203.0.113.7".into(),
+                port: 8080,
+                username: Some("alice".into()),
+                country: None,
+            })],
+            ..Config::default()
+        },
+        secrets: Some([(id(), Secret::new("x".repeat(ipc::MAX_MESSAGE_BYTES)))].into()),
+    };
+    assert_eq!(export.validate(), Err(ConfigError::TooLong));
+}

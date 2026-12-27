@@ -109,3 +109,19 @@ fn sizes_use_the_decimal_units_that_providers_bill_in() {
         assert_eq!(format_bytes(size), expected);
     }
 }
+
+#[test]
+fn month_deserialization_rejects_out_of_range_months() {
+    for bad in [0, 13, 99, 255] {
+        let json = format!(r#"{{"year":2026,"month":{bad}}}"#);
+        assert!(serde_json::from_str::<Month>(&json).is_err(), "{json}");
+    }
+    let valid: Month = serde_json::from_str(r#"{"year":2026,"month":12}"#).unwrap();
+    assert_eq!(
+        valid,
+        Month {
+            year: 2026,
+            month: 12
+        }
+    );
+}

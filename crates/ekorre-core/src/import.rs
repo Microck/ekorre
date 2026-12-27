@@ -108,12 +108,34 @@ impl From<&ParsedRow> for ImportRow {
     }
 }
 
+/// Splits on `\r\n`, `\n`, or bare `\r`, matching `str::lines` on a trailing line ending.
+fn split_lines(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        match text.find(['\r', '\n']) {
+            Some(at) => {
+                let line = &text[..at];
+                let rest = &text[at + 1..];
+                text = if text.as_bytes()[at] == b'\r' {
+                    rest.strip_prefix('\n').unwrap_or(rest)
+                } else {
+                    rest
+                };
+                Some(line)
+            }
+            None => Some(std::mem::take(&mut text)),
+        }
+    })
+}
+
 /// Reads one proxy per line. Skips blank lines and lines that start with `#`.
 pub fn parse_list(text: &str, default_scheme: Scheme) -> Vec<ParsedRow> {
     // Windows editors put a byte order mark at the start of a file.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut rows: Vec<ParsedRow> = (1..)
-        .zip(text.lines().map(str::trim))
+        .zip(split_lines(text).map(str::trim))
         .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
         .map(|(number, line)| {
             let outcome = parse_line(line, default_scheme)
@@ -160,18 +182,18 @@ fn parse_line(line: &str, default_scheme: Scheme) -> Result<ParsedOutcome, Impor
     let Some((login, endpoint)) = line.rsplit_once('@') else {
         let proxy = login_last?;
         return Ok(match parse_reversed(line, default_scheme) {
-            Some(second) => ParsedOutcome::Ambiguous {
+            Some(second) if second != proxy => ParsedOutcome::Ambiguous {
                 readings: vec![proxy, second],
             },
-            None => ParsedOutcome::Parsed(proxy),
+            _ => ParsedOutcome::Parsed(proxy),
         });
     };
     let login_first = parse_login_first(login, endpoint, default_scheme);
     match (login_last, login_first) {
-        (Ok(last), Ok(first)) => Ok(ParsedOutcome::Ambiguous {
+        (Ok(last), Ok(first)) if last != first => Ok(ParsedOutcome::Ambiguous {
             readings: vec![last, first],
         }),
-        (Ok(proxy), Err(_)) => Ok(ParsedOutcome::Parsed(proxy)),
+        (Ok(proxy), _) => Ok(ParsedOutcome::Parsed(proxy)),
         (Err(_), first) => first.map(ParsedOutcome::Parsed),
     }
 }
@@ -193,9 +215,17 @@ fn parse_uri(scheme: &str, rest: &str) -> Result<UpstreamProxy, ImportError> {
         "socks5" | "socks5h" => Scheme::Socks5,
         _ => return Err(ImportError::UnknownScheme),
     };
-    let (login, endpoint) = rest.rsplit_once('@').unwrap_or(("", rest));
-    // Browsers and shells add a final slash when they copy a URL.
-    let (host, port) = split_endpoint(endpoint.strip_suffix('/').unwrap_or(endpoint))?;
+    // RFC 3986 §3.2: authority ends at the first `/`, `?`, or `#`. Only a bare trailing `/` is
+    // allowed (browsers and shells add one when copying a URL); anything after it cannot hijack `@`.
+    let (authority, tail) = match rest.find(['/', '?', '#']) {
+        Some(at) => (&rest[..at], &rest[at..]),
+        None => (rest, ""),
+    };
+    if !tail.is_empty() && tail != "/" {
+        return Err(ImportError::BadPort);
+    }
+    let (login, endpoint) = authority.rsplit_once('@').unwrap_or(("", authority));
+    let (host, port) = split_endpoint(endpoint)?;
     let (username, password) = split_login(login);
     let credentials = credentials(percent_decode(username)?, percent_decode(password)?)?;
     Ok(UpstreamProxy {
@@ -301,27 +331,25 @@ pub fn format_endpoint(host: &str, port: u16) -> String {
 
 /// The host in lower case without brackets, and what follows the next `:`.
 pub(crate) fn split_host(text: &str) -> Result<(String, Option<&str>), ImportError> {
-    let (host, rest) = if let Some(inner) = text.strip_prefix('[') {
+    if let Some(inner) = text.strip_prefix('[') {
         let (address, rest) = inner.split_once(']').ok_or(ImportError::BadHost)?;
-        address
+        let ip = address
             .parse::<Ipv6Addr>()
             .map_err(|_| ImportError::BadHost)?;
         let rest = match rest {
             "" => None,
             _ => Some(rest.strip_prefix(':').ok_or(ImportError::BadHost)?),
         };
-        (address, rest)
-    } else {
-        let (host, rest) = match text.split_once(':') {
-            Some((host, rest)) => (host, Some(rest)),
-            None => (text, None),
-        };
-        // `fe80::7` would otherwise read as the host `fe80` with a bad port.
-        if !is_name_or_ipv4(host) || text.parse::<Ipv6Addr>().is_ok() {
-            return Err(ImportError::BadHost);
-        }
-        (host, rest)
+        return Ok((ip.to_string(), rest));
+    }
+    let (host, rest) = match text.split_once(':') {
+        Some((host, rest)) => (host, Some(rest)),
+        None => (text, None),
     };
+    // `fe80::7` would otherwise read as the host `fe80` with a bad port.
+    if !is_name_or_ipv4(host) || text.parse::<Ipv6Addr>().is_ok() {
+        return Err(ImportError::BadHost);
+    }
     Ok((host.to_ascii_lowercase(), rest))
 }
 

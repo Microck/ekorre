@@ -321,3 +321,28 @@ fn the_host_does_not_send_what_a_browser_would_reject() {
     assert!(matches!(error, FrameError::TooLong));
     assert!(stream.is_empty());
 }
+
+#[test]
+fn unit_ipc_requests_reject_unknown_fields() {
+    for kind in [
+        "subscribe",
+        "get_status",
+        "disconnect",
+        "list_countries",
+        "list_sources",
+        "list_templates",
+        "get_usage",
+        "get_settings",
+        "check_for_update",
+        "prepare_update",
+    ] {
+        let ok = format!(r#"{{"id":1,"request":{{"type":"{kind}"}}}}"#);
+        assert!(
+            ipc::decode_line::<ClientMessage>(ok.as_bytes()).is_ok(),
+            "{kind}"
+        );
+        let bad = format!(r#"{{"id":1,"request":{{"type":"{kind}","extra":"s3cret"}}}}"#);
+        let err = ipc::decode_line::<ClientMessage>(bad.as_bytes()).unwrap_err();
+        assert!(matches!(err, FrameError::Malformed(_)), "{kind}: {err:?}");
+    }
+}

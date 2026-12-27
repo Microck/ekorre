@@ -221,3 +221,39 @@ fn a_uri_encodes_only_what_it_must() {
         "http://:key@203.0.113.7:8080"
     );
 }
+
+#[test]
+fn uri_path_at_sign_cannot_hijack_host_and_ipv6_canonicalizes() {
+    for bad in [
+        "http://203.0.113.7:8080/path@198.51.100.9:80",
+        "http://203.0.113.7:8080?x=@198.51.100.9:80",
+        "http://203.0.113.7:8080#x=@198.51.100.9:80",
+    ] {
+        let rows = parse_list(bad, Scheme::Http);
+        assert!(
+            matches!(rows[0].outcome, ParsedOutcome::Invalid { .. }),
+            "{bad}: {:?}",
+            rows[0].outcome
+        );
+    }
+
+    let rows = parse_list(
+        "http://[0:0::1]:8080\rhttp://[::1]:8080\r0.0.0.0:1:0.0.0.0:1",
+        Scheme::Http,
+    );
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows[0].outcome,
+        ParsedOutcome::Parsed(proxy("::1", 8080, None))
+    );
+    assert_eq!(
+        rows[1].outcome,
+        ParsedOutcome::Invalid {
+            reason: ekorre_core::ImportError::Duplicate
+        }
+    );
+    assert_eq!(
+        rows[2].outcome,
+        ParsedOutcome::Parsed(proxy("0.0.0.0", 1, Some(("0.0.0.0", "1"))))
+    );
+}
