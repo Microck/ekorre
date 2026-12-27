@@ -140,7 +140,14 @@ impl ImportForm {
     pub fn keep_unsaved(&mut self, saved: &[ImportRow]) {
         let is_saved = |number: usize| {
             saved.iter().any(|row| {
-                row.line as usize == number && matches!(row.outcome, ImportOutcome::Parsed { .. })
+                row.line as usize == number
+                    && matches!(
+                        row.outcome,
+                        ImportOutcome::Parsed { .. }
+                            | ImportOutcome::Invalid {
+                                reason: ImportError::Duplicate,
+                            }
+                    )
             })
         };
         let rest: Vec<&str> = (1..)
@@ -378,5 +385,28 @@ mod tests {
         assert!(form.text.text.is_empty());
         assert_eq!(form.country, None);
         assert_eq!(form.counts(), Counts::default());
+    }
+
+    #[test]
+    fn duplicate_lines_are_also_dropped_by_keep_unsaved() {
+        let mut form = form("203.0.113.7:8080:alice:s3cret\n203.0.113.8");
+        let rows = vec![
+            ImportRow {
+                line: 1,
+                outcome: ImportOutcome::Invalid {
+                    reason: ImportError::Duplicate,
+                },
+            },
+            ImportRow {
+                line: 2,
+                outcome: ImportOutcome::Invalid {
+                    reason: ImportError::MissingPort,
+                },
+            },
+        ];
+        form.keep_unsaved(&rows);
+        assert_eq!(form.text.text, "203.0.113.8");
+        assert_eq!(form.counts().ready, 0);
+        assert_eq!(form.counts().wrong, 1);
     }
 }

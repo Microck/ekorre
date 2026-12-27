@@ -1,6 +1,8 @@
 //! The list of countries to connect to, and the picker that forms use.
 
-use ekorre_core::{CountryCode, CountryEntry, CountryVerdict, SourceView, TunnelState};
+use ekorre_core::{
+    CountryCode, CountryEntry, CountryVerdict, ProbeReport, SourceView, TunnelState,
+};
 use rune::{El, Tx, col, el, icon, row, text};
 
 use super::{
@@ -31,22 +33,34 @@ pub enum Health {
     Failed,
 }
 
+fn listed_country(
+    source: &SourceView,
+    report: &ProbeReport,
+    country: Option<CountryCode>,
+) -> Option<CountryCode> {
+    country.or_else(|| match &source.countries[..] {
+        [only] => Some(*only),
+        _ => report.country,
+    })
+}
+
+fn probe_applies(source: &SourceView, report: &ProbeReport, country: Option<CountryCode>) -> bool {
+    let asks = source.is_account || source.asks_for_country();
+    !asks || report.country == listed_country(source, report, country)
+}
+
 impl Health {
     /// Without `country`, the one that the proxy is listed for.
     pub fn of_source(source: &SourceView, country: Option<CountryCode>) -> Self {
         let Some(report) = &source.last_probe else {
             return Self::Unchecked;
         };
-        let listed = country.or_else(|| match &source.countries[..] {
-            [only] => Some(*only),
-            _ => report.country,
-        });
         // Where Ekorre asks for a country, a check is about that one and says nothing about the
         // others. Any other proxy has one exit, whatever its country was at the time of the check.
-        let asks = source.is_account || source.asks_for_country();
-        if asks && report.country != listed {
+        if !probe_applies(source, report, country) {
             return Self::Unchecked;
         }
+        let listed = listed_country(source, report, country);
         if probe_failure(report).is_some() {
             return Self::Failed;
         }
@@ -103,14 +117,21 @@ impl Health {
 }
 
 /// "not checked", "checked 5 min ago", "check saw Belgium".
-pub fn last_check(s: &State, source: &SourceView, health: Health) -> String {
+pub fn last_check(
+    s: &State,
+    source: &SourceView,
+    country: Option<CountryCode>,
+    health: Health,
+) -> String {
     match (&source.last_probe, health) {
         _ if s.is_busy(&Task::Probe(source.id)) => "checking".to_owned(),
         (_, Health::Failed) => "check failed".to_owned(),
         (_, Health::Disputed(seen)) => format!("check saw {}", seen.name()),
         (Some(report), Health::Observed) => format!("checked {}", ago(report.checked_at, s.now)),
         // The proxy works, but the check could not tell the country.
-        (Some(report), _) if source.countries.len() < 2 => {
+        (Some(report), _)
+            if probe_applies(source, report, country) && source.countries.len() < 2 =>
+        {
             format!("checked {}", ago(report.checked_at, s.now))
         }
         _ => "not checked".to_owned(),
@@ -350,7 +371,7 @@ fn country_rows(
         let detail = format!(
             "{}, {}",
             scheme_name(source.scheme),
-            last_check(s, source, health)
+            last_check(s, source, Some(country), health)
         );
         source_row(
             format!("{prefix}-{country}-{}", source.id.short()),

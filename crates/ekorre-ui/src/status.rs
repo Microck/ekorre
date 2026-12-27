@@ -68,18 +68,20 @@ pub fn exit_country(exit: &ExitObservation) -> String {
     }
 }
 
-/// From this part of the data cap on, the window warns.
-pub const CAP_WARNING: f32 = 0.8;
-
-/// `None` below [`CAP_WARNING`], and at the cap itself, where the blocked state says it.
+/// `None` below 80%, and at the cap itself, where the blocked state says it.
 pub fn cap_warning(usage: &Usage) -> Option<String> {
-    let (_, part) = month_usage(usage);
-    let part = part.filter(|part| *part >= CAP_WARNING && !usage.cap_reached())?;
-    // Rounded down, so that it never says 100% while traffic still flows.
-    Some(format!(
-        "{:.0}% of monthly data cap used.",
-        (part * 100.0).floor()
-    ))
+    let cap = usage.monthly_cap_bytes.filter(|cap| *cap > 0)?;
+    if usage.cap_reached() {
+        return None;
+    }
+    let used = usage.month.billing_estimate();
+    // Exact integer math, rounded down so it never warns below 80% or says 100% while traffic
+    // still flows.
+    let percent = u128::from(used) * 100 / u128::from(cap);
+    if percent < 80 {
+        return None;
+    }
+    Some(format!("{}% of monthly data cap used.", percent.min(99)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +157,40 @@ pub fn parse_thousandths(text: &str) -> Option<u64> {
 /// The opposite of [`parse_thousandths`], without the zeros at the end.
 pub fn format_thousandths(value: u64) -> String {
     let text = format!("{}.{:03}", value / 1000, value % 1000);
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Parses a decimal number scaled by `10^exp` into exact whole bytes, accepting '.' or ','.
+pub fn parse_decimal_bytes(text: &str, exp: u32) -> Option<u64> {
+    let text = text.trim().replace(',', ".");
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    if whole.is_empty() || fraction.len() > exp as usize || !digits(whole) || !digits(fraction) {
+        return None;
+    }
+    let scale = 10_u128.pow(exp);
+    let whole_bytes = whole.parse::<u128>().ok()?.checked_mul(scale)?;
+    let frac_bytes = if fraction.is_empty() {
+        0
+    } else {
+        fraction
+            .parse::<u128>()
+            .ok()?
+            .checked_mul(10_u128.pow(exp - fraction.len() as u32))?
+    };
+    u64::try_from(whole_bytes.checked_add(frac_bytes)?).ok()
+}
+
+/// Formats exact whole bytes in decimal units of `10^exp`, without trailing zeros.
+pub fn format_decimal_bytes(bytes: u64, exp: u32) -> String {
+    let scale = 10_u64.pow(exp);
+    let whole = bytes / scale;
+    let rem = bytes % scale;
+    if rem == 0 {
+        return whole.to_string();
+    }
+    let width = exp as usize;
+    let text = format!("{whole}.{rem:0width$}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
@@ -255,13 +291,34 @@ mod tests {
             })
         };
         assert_eq!(warning(799, Some(1000)), None);
+        assert_eq!(warning(7_999_999_999, Some(10_000_000_000)), None);
+        assert_eq!(
+            warning(8_000_000_000, Some(10_000_000_000)).unwrap(),
+            "80% of monthly data cap used."
+        );
         assert_eq!(
             warning(840, Some(1000)).unwrap(),
             "84% of monthly data cap used."
         );
+        assert_eq!(
+            warning(9_999_999_999, Some(10_000_000_000)).unwrap(),
+            "99% of monthly data cap used."
+        );
         assert!(warning(999, Some(1000)).unwrap().contains("99%"));
         assert_eq!(warning(1000, Some(1000)), None);
         assert_eq!(warning(1000, None), None);
+    }
+
+    #[test]
+    fn decimal_bytes_round_trip_without_truncation() {
+        assert_eq!(format_decimal_bytes(500, 6), "0.0005");
+        assert_eq!(parse_decimal_bytes("0.0005", 6), Some(500));
+        assert_eq!(format_decimal_bytes(1_000_500_000, 9), "1.0005");
+        assert_eq!(parse_decimal_bytes("1.0005", 9), Some(1_000_500_000));
+        assert_eq!(format_decimal_bytes(5_000_000_000, 9), "5");
+        assert_eq!(parse_decimal_bytes("5", 9), Some(5_000_000_000));
+        assert_eq!(parse_decimal_bytes("1,5", 9), Some(1_500_000_000));
+        assert_eq!(parse_decimal_bytes("0.0000001", 6), None);
     }
 
     #[test]

@@ -246,6 +246,12 @@ fn update_checks_can_be_turned_off_and_started_by_hand() {
 
     scroll_and_click(&mut window, "check-for-update");
     assert!(window.state.is_busy(&Task::CheckForUpdate));
+
+    // Finishing the check and toggling automatic checks must not bypass the 24h cooldown.
+    let reply = Ok(Reply::LatestRelease(env!("CARGO_PKG_VERSION").to_owned()));
+    apply(&mut window, Update::Reply(Task::CheckForUpdate, reply));
+    window.update(|state, _| state.toggle_update_checks());
+    assert!(!window.state.is_busy(&Task::CheckForUpdate));
 }
 
 #[test]
@@ -259,6 +265,10 @@ fn only_a_newer_release_is_offered() {
     };
     assert_eq!(found("0.0.99"), Found::Newest);
     assert_eq!(found(env!("CARGO_PKG_VERSION")), Found::Newest);
+    assert_eq!(
+        found(&format!("{}.0", env!("CARGO_PKG_VERSION"))),
+        Found::Newest
+    );
     let newer = Found::Newer("9.10.2".to_owned());
     assert_eq!(found("9.10.2"), newer);
     assert!(words(&window).contains("Ekorre 9.10.2 is available."));

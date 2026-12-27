@@ -72,6 +72,12 @@ fn an_account_is_sent_only_when_it_is_complete() {
     assert!(window.state.account.password.is_empty());
     // The main view, where "Connect" is.
     assert_eq!(window.state.page(), None);
+
+    // If the user navigated elsewhere before AddAccount finishes, stay on that page.
+    let mut away = open("account", NORMAL);
+    away.update(|state, tx| state.open(Page::Settings, tx));
+    apply(&mut away, Update::Reply(Task::AddAccount, Ok(Reply::Done)));
+    assert_eq!(away.state.page(), Some(Page::Settings));
 }
 
 #[test]

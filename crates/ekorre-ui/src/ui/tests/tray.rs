@@ -64,6 +64,28 @@ fn the_tray_follows_the_state_and_says_what_quitting_leaves() {
         ]
     );
     assert_eq!(shown("blocked").last().unwrap(), "Quit and keep blocking");
+
+    let mut connected = open("connected", NORMAL);
+    connected.update(|state, _| {
+        state
+            .launches
+            .push((uuid::Uuid::new_v4(), country("SE"), "Firefox".into()));
+    });
+    assert_eq!(
+        menu(&connected.state).last().unwrap(),
+        "Quit, stay connected, and end separate windows"
+    );
+
+    let mut blocked = open("blocked", NORMAL);
+    blocked.update(|state, _| {
+        state
+            .launches
+            .push((uuid::Uuid::new_v4(), country("SE"), "Firefox".into()));
+    });
+    assert_eq!(
+        menu(&blocked.state).last().unwrap(),
+        "Quit, keep blocking, and end separate windows"
+    );
     // The amber notice must reach people who only look at the tray.
     assert_eq!(
         tray::view(&open("system-proxy", NORMAL).state).tooltip,

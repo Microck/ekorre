@@ -4,15 +4,15 @@
 //! filling in, and the preferences that only the window needs.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use ekorre_core::{
-    CheckUrlError, ConfigError, ConfigExport, CountryCode, ImportOutcome, Settings, SourceId,
-    SourceView, TunnelState, UnixMillis,
+    CheckUrlError, ConfigError, ConfigExport, CountryCode, ImportError, ImportOutcome, Settings,
+    SourceId, SourceView, TunnelState, UnixMillis,
     ipc::{Client, ClientError, Event},
     sentence,
 };
@@ -30,7 +30,7 @@ use crate::{
     map::Maps,
     service::{BrowserCommand, Inventory, Reply, Service, Snapshot, Task, Update, spawn},
     setup::{Change, Outcome, Setup},
-    status::{format_thousandths, parse_thousandths},
+    status::{format_decimal_bytes, format_thousandths, parse_decimal_bytes, parse_thousandths},
     theme::{Logo, Look, MASK},
     tray::TrayLink,
 };
@@ -133,6 +133,13 @@ impl Unit {
             Self::Gb => 1_000_000_000,
         }
     }
+
+    fn exp(self) -> u32 {
+        match self {
+            Self::Mb => 6,
+            Self::Gb => 9,
+        }
+    }
 }
 
 /// The settings that are typed. The switches need no form, because they save at once.
@@ -157,6 +164,8 @@ pub struct Updates {
     pub is_automatic: bool,
     /// When the last check began, so that failures do not repeat all day either.
     last_check: Option<UnixMillis>,
+    /// Monotonic timestamp of the last check in this session, preventing wall-clock or stale-now bypasses.
+    last_check_mono: Option<Instant>,
     pub found: Found,
     /// Whether the user started an update. This window then waits for the newer service and starts again.
     pub installing: bool,
@@ -200,6 +209,7 @@ pub struct State {
     pub executable: Option<PathBuf>,
     pub picking_window: Option<Arc<()>>,
     pub launches: Vec<(uuid::Uuid, CountryCode, String)>,
+    ended_leases: VecDeque<uuid::Uuid>,
     pub service: Service,
     pub daemon: Daemon,
     pub setup: Setup,
@@ -291,11 +301,13 @@ impl State {
             executable: None,
             picking_window: None,
             launches: Vec::new(),
+            ended_leases: VecDeque::new(),
             recent,
             price,
             updates: Updates {
                 is_automatic: prefs.get(CHECK_UPDATES).unwrap_or(true),
                 last_check: prefs.get(LAST_UPDATE_CHECK).map(UnixMillis),
+                last_check_mono: None,
                 // The next check can be a day away, so a restart must not hide what is known.
                 found: prefs
                     .get::<String>(LATEST_RELEASE)
@@ -493,6 +505,7 @@ impl State {
             }
             Update::Offline(problem) => {
                 self.launches.clear();
+                self.ended_leases.clear();
                 self.stop_waiting();
                 self.details_open = false;
                 self.ip_menu = false;
@@ -600,7 +613,16 @@ impl State {
             }
             Event::VpnConflict { name } => snapshot.other_vpn = Some(name),
             Event::InventoryChanged => {}
-            Event::LeaseEnded { lease } => self.launches.retain(|(id, _, _)| *id != lease),
+            Event::LeaseEnded { lease } => {
+                let before = self.launches.len();
+                self.launches.retain(|(id, _, _)| *id != lease);
+                if self.launches.len() == before {
+                    if self.ended_leases.len() >= 64 {
+                        self.ended_leases.pop_front();
+                    }
+                    self.ended_leases.push_back(lease);
+                }
+            }
             // Another window may have started it.
             Event::UpdateFailed { reason } if self.updates.installing => {
                 self.update_failed(&reason, tx);
@@ -612,11 +634,28 @@ impl State {
     fn finish(&mut self, task: &Task, reply: Reply, tx: &mut Tx) {
         match (task, reply) {
             (Task::PickWindow, Reply::PickedWindow(Some(path))) => self.select_program(path, tx),
-            (_, Reply::Launched(id, country, name)) => self.launches.push((id, country, name)),
+            (_, Reply::Launched(id, country, name)) => {
+                if let Some(pos) = self.ended_leases.iter().position(|ended| *ended == id) {
+                    self.ended_leases.remove(pos);
+                } else {
+                    self.launches.push((id, country, name));
+                }
+            }
             (Task::Import, Reply::Imported(rows)) => {
                 let saved = rows
                     .iter()
                     .filter(|row| matches!(row.outcome, ImportOutcome::Parsed { .. }))
+                    .count();
+                let duplicates = rows
+                    .iter()
+                    .filter(|row| {
+                        matches!(
+                            row.outcome,
+                            ImportOutcome::Invalid {
+                                reason: ImportError::Duplicate,
+                            }
+                        )
+                    })
                     .count();
                 let country = self.import.country.filter(|_| saved > 0);
                 // Such proxies need no country of their own, only one to connect to.
@@ -628,13 +667,20 @@ impl State {
                 // "Connect" goes there next.
                 self.chosen = country.or(self.chosen);
                 self.import.keep_unsaved(&rows);
+                let on_paste = self.page() == Some(Page::Paste);
                 let added = proxies(saved);
-                if saved == rows.len() && country.is_some() {
+                if saved == 0 && duplicates == rows.len() && duplicates > 0 {
+                    self.tell("All pasted proxies were already added.".to_owned(), tx);
+                } else if saved + duplicates == rows.len() && country.is_some() {
                     // The main view has "Connect". Adding a proxy does not connect.
-                    self.leave_for(vec![]);
+                    if on_paste {
+                        self.leave_for(vec![]);
+                    }
                     self.tell(format!("Added {added}."), tx);
-                } else if saved == rows.len() {
-                    self.leave_for(vec![next_page]);
+                } else if saved + duplicates == rows.len() {
+                    if on_paste {
+                        self.leave_for(vec![next_page]);
+                    }
                     self.tell(format!("Added {added}. Set a country to connect."), tx);
                 } else {
                     self.tell(
@@ -645,11 +691,15 @@ impl State {
             }
             (Task::AddAccount, _) => {
                 self.account.clear();
-                self.leave_for(vec![]);
+                if self.page() == Some(Page::Account) {
+                    self.leave_for(vec![]);
+                }
                 self.tell("Account added.".to_owned(), tx);
             }
             (Task::Remove, _) => {
-                self.leave_for(vec![Page::Proxies]);
+                if matches!(self.page(), Some(Page::Proxy(_) | Page::Proxies)) {
+                    self.leave_for(vec![Page::Proxies]);
+                }
                 self.tell("Proxy removed.".to_owned(), tx);
             }
             (Task::SetCountry, _) => {
@@ -779,7 +829,17 @@ impl State {
     /// Everything that the daemon says ends here. An idle one says nothing for days, so `main` calls
     /// [`Self::pass_time`] as well.
     fn check_when_due(&mut self) {
-        // A clock that went back must not put the next check off.
+        if self.is_busy(&Task::CheckForUpdate) {
+            return;
+        }
+        if self
+            .updates
+            .last_check_mono
+            .is_some_and(|at| at.elapsed() < UPDATE_CHECK_EVERY)
+        {
+            return;
+        }
+        // A clock that went back across restarts must not put the next check off.
         let is_due = since(self.updates.last_check, self.now)
             .is_none_or(|since| since >= UPDATE_CHECK_EVERY);
         if self.updates.is_automatic && is_due && self.can_check_for_update() {
@@ -795,7 +855,9 @@ impl State {
 
     pub fn check_for_update(&mut self) {
         let now: UnixMillis = SystemTime::now().into();
+        self.now = now;
         self.updates.last_check = Some(now);
+        self.updates.last_check_mono = Some(Instant::now());
         self.save(move |prefs| prefs.set(LAST_UPDATE_CHECK, &now.0));
         self.ask(Task::CheckForUpdate, |client| {
             client.check_for_update().map(Reply::LatestRelease)
@@ -805,6 +867,7 @@ impl State {
     pub fn toggle_update_checks(&mut self) {
         let is_automatic = !self.updates.is_automatic;
         self.updates.is_automatic = is_automatic;
+        self.now = SystemTime::now().into();
         self.save(move |prefs| prefs.set(CHECK_UPDATES, &is_automatic));
         self.check_when_due();
     }
@@ -977,7 +1040,10 @@ impl State {
             }
             Action::SetUp | Action::Repair => self.set_up(Change::Install),
             Action::Allow => self.set_up(Change::Authorize),
-            Action::Quit => tx.quit(),
+            Action::Quit => {
+                self.service.stop_launches();
+                tx.quit();
+            }
         }
     }
 
@@ -1047,10 +1113,14 @@ impl State {
             .to_string_lossy()
             .to_lowercase();
         let kind = match stem.as_str() {
-            "chrome" | "google-chrome" | "google-chrome-stable" => Some(Browser::Chrome),
-            "msedge" | "microsoft-edge" | "microsoft-edge-stable" => Some(Browser::Edge),
-            "chromium" | "chromium-browser" => Some(Browser::Chromium),
-            "firefox" | "firefox-esr" => Some(Browser::Firefox),
+            "chrome" | "google chrome" | "google-chrome" | "google-chrome-stable" => {
+                Some(Browser::Chrome)
+            }
+            "msedge" | "microsoft edge" | "microsoft-edge" | "microsoft-edge-stable" => {
+                Some(Browser::Edge)
+            }
+            "chromium" | "chromium-bin" | "chromium-browser" => Some(Browser::Chromium),
+            "firefox" | "firefox-bin" | "firefox-esr" => Some(Browser::Firefox),
             _ => None,
         };
         if let Some(browser) = kind {
@@ -1283,9 +1353,8 @@ impl State {
         let cap = if text.is_empty() {
             None
         } else {
-            let bytes = parse_thousandths(text)
-                .and_then(|amount| amount.checked_mul(self.settings.unit.bytes() / 1000))
-                .filter(|bytes| *bytes > 0);
+            let bytes =
+                parse_decimal_bytes(text, self.settings.unit.exp()).filter(|bytes| *bytes > 0);
             if bytes.is_none() {
                 self.settings.error = Some((
                     Field::Cap,
@@ -1377,7 +1446,7 @@ impl State {
                 Some(bytes) if bytes < Unit::Gb.bytes() => Unit::Mb,
                 _ => Unit::Gb,
             };
-            let text = cap.map(|bytes| format_thousandths(bytes / (unit.bytes() / 1000)));
+            let text = cap.map(|bytes| format_decimal_bytes(bytes, unit.exp()));
             self.settings.unit = unit;
             self.settings.cap.replace_text(text.unwrap_or_default());
         }
@@ -1402,10 +1471,18 @@ impl State {
     }
 }
 
-/// The numbers of a release, to compare. Text that is none counts as the oldest.
+/// The numbers of a release, to compare. Trailing zeros are stripped so "0.1.0.0" equals "0.1.0".
+/// Text that is not a dotted version counts as the oldest.
 fn version(text: &str) -> Vec<u32> {
-    let numbers: Result<_, _> = text.split('.').map(str::parse).collect();
-    numbers.unwrap_or_default()
+    let mut numbers: Vec<u32> = text
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .unwrap_or_default();
+    while numbers.last() == Some(&0) {
+        numbers.pop();
+    }
+    numbers
 }
 
 /// How long ago something was. `None` when it never was, or when the clock went back.

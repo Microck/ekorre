@@ -114,6 +114,7 @@ pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;
 #[derive(Clone)]
 pub struct Service {
     client: Arc<Mutex<Option<Arc<Client>>>>,
+    launches: Arc<Mutex<Vec<(uuid::Uuid, crate::launch::LaunchHandle)>>>,
     retry: mpsc::Sender<()>,
     sink: Sink,
 }
@@ -124,6 +125,7 @@ impl Service {
         let (retry, wanted) = mpsc::channel();
         let service = Self {
             client: Arc::default(),
+            launches: Arc::default(),
             retry,
             sink,
         };
@@ -145,8 +147,20 @@ impl Service {
     pub fn detached() -> Self {
         Self {
             client: Arc::default(),
+            launches: Arc::default(),
             retry: mpsc::channel().0,
             sink: Arc::new(|_| {}),
+        }
+    }
+
+    /// Stops every separate browser/app window and removes its temporary profile directory.
+    pub fn stop_launches(&self) {
+        let handles: Vec<_> = {
+            let mut guard = self.launches.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.drain(..).collect()
+        };
+        for (_, handle) in handles {
+            handle.stop();
         }
     }
 
@@ -272,6 +286,12 @@ impl Service {
                 Err(error) => (service.sink)(Update::Reply(Task::Launch, Err(error))),
                 Ok((client, lease, process, name)) => {
                     let id = lease.id;
+                    let handle = process.handle();
+                    service
+                        .launches
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((id, handle));
                     (service.sink)(Update::Reply(
                         Task::Launch,
                         Ok(Reply::Launched(id, country, name)),
@@ -279,6 +299,11 @@ impl Service {
                     if let Err(error) = process.wait(lease) {
                         (service.sink)(Update::LaunchFailed(sentence(&error.to_string())));
                     }
+                    service
+                        .launches
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .retain(|(entry, _)| *entry != id);
                     let _ = client.close_lease(id);
                 }
             }
