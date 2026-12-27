@@ -58,6 +58,8 @@ Place `ekorred.exe`, the signed `wintun.dll`, and the GeoIP database in the same
 
 `installer.nsi` runs the same script and stops with a message if it fails. The release workflow installs, updates and uninstalls with the real `Setup.exe` before it uploads it.
 
+`Setup.exe /S /UPDATE` is how the service updates itself. It keeps the running window and the authorized users, and restores the previous files if the new service does not start.
+
 Newly authorized users take effect after restarting the service (on Linux and macOS, they take effect immediately).
 
 If `%ProgramData%\Ekorre` already exists, the installer takes ownership and locks its ACL to `SYSTEM` and `Administrators` in a single `Set-Acl` call. Existing config survives reinstalls while the allowed-user list resets to `-UserSid`. If a non-admin account created the folder, the installer wipes all files inside it; it also deletes any individual file not owned by `SYSTEM` or `Administrators`.
@@ -65,6 +67,10 @@ If `%ProgramData%\Ekorre` already exists, the installer takes ownership and lock
 ## Crash and reboot recovery
 
 If Ekorre's firewall rules are still loaded when `ekorred` starts (after a crash or with `ekorre-boot-block.service` enabled at boot), the daemon automatically reconnects to the last active country.
+
+## Updates inside the app
+
+An installed copy updates itself when it came from the `.deb`, `Setup.exe` or `Ekorre.app`. It takes only a release whose `SHA256SUMS.txt.minisig` matches `update.pub`. The release workflow signs with the repository secret `MINISIGN_SECRET_KEY` and fails without it. A new key pair locks every installed copy out of later releases, so keep a backup of the private key. `docs/ARCHITECTURE.md`, section 9, has the details.
 
 ## Required package credits
 

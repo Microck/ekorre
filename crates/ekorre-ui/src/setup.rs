@@ -7,6 +7,7 @@
 //! macOS as text, and it accepts only the app that [`running_hash`] names.
 
 use std::{
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -104,6 +105,74 @@ pub fn run(change: Change) -> Result<Outcome, String> {
     let hash = running_hash(&app)
         .ok_or("Ekorre changed after you opened it. Quit Ekorre, then open it again.")?;
     as_root(change, &app, &hash)
+}
+
+const NEW_APP: &str = ".Ekorre-new.app";
+const OLD_APP: &str = ".Ekorre-old.app";
+
+/// Puts a newer app in the place of this one, which goes on running until it starts again. The app
+/// belongs to the user, so the service, which has every right, stays out of the user's folders.
+pub fn replace_app(new: &Path) -> Result<(), String> {
+    let app = app().ok_or("This program is not inside Ekorre.app.")?;
+    swap(new, &app).map_err(|error| {
+        let folder = app.parent().unwrap_or(&app).display();
+        format!(
+            "Ekorre could not be replaced in {folder}: {error}. Try again from an account that can \
+             change that folder."
+        )
+    })
+}
+
+/// Takes [`replace_app`] back. Does nothing when there is no app from before.
+pub fn restore_app() {
+    if let Some(app) = app() {
+        // Without the old app the new one stays, and it can update the service by itself.
+        let _ = put_back(&app);
+    }
+}
+
+/// Deletes the app from before an update. Call it only when the service is as new as this app.
+pub fn forget_old_app() {
+    if let Some(app) = app() {
+        let _ = fs::remove_dir_all(app.with_file_name(OLD_APP));
+    }
+}
+
+fn put_back(app: &Path) -> io::Result<()> {
+    let old = app.with_file_name(OLD_APP);
+    if !old.exists() {
+        return Ok(());
+    }
+    let new = app.with_file_name(NEW_APP);
+    fs::rename(app, &new)?;
+    fs::rename(&old, app)?;
+    fs::remove_dir_all(&new)
+}
+
+fn swap(new: &Path, app: &Path) -> io::Result<()> {
+    // Beside the app, because only a move within one disk happens in one step. The dot hides them.
+    let copy = app.with_file_name(NEW_APP);
+    let old = app.with_file_name(OLD_APP);
+    for left_over in [&copy, &old] {
+        if left_over.exists() {
+            fs::remove_dir_all(left_over)?;
+        }
+    }
+    let copied = Command::new("/bin/cp")
+        .arg("-R")
+        .args([new, &copy])
+        .output()?;
+    if !copied.status.success() {
+        let _ = fs::remove_dir_all(&copy);
+        let reason = String::from_utf8_lossy(&copied.stderr);
+        return Err(io::Error::other(reason.trim().to_owned()));
+    }
+    fs::rename(app, &old)?;
+    if let Err(error) = fs::rename(&copy, app) {
+        fs::rename(&old, app)?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Runs the script behind the password prompt.
@@ -271,6 +340,39 @@ mod tests {
         for broken in ["", "sh: killed\n"] {
             assert!(outcome(broken).unwrap_err().contains("stopped halfway"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_newer_app_takes_the_place_of_the_old_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let make = |path: &str, version: &str| {
+            let app = folder.path().join(path);
+            fs::create_dir_all(app.join("Contents")).unwrap();
+            fs::write(app.join("Contents/version"), version).unwrap();
+            app
+        };
+        let app = make("Applications/Ekorre.app", "old");
+        let new = make("update/Ekorre.app", "new");
+        // What an update left that was cut short.
+        make("Applications/.Ekorre-new.app", "half");
+        make("Applications/.Ekorre-old.app", "older");
+        fs::write(app.join("Contents/gone-in-the-new-one"), "").unwrap();
+
+        swap(&new, &app).unwrap();
+        assert_eq!(fs::read(app.join("Contents/version")).unwrap(), b"new");
+        assert!(!app.join("Contents/gone-in-the-new-one").exists());
+        // The update of the service can still fail.
+        put_back(&app).unwrap();
+        assert_eq!(fs::read(app.join("Contents/version")).unwrap(), b"old");
+        assert!(app.join("Contents/gone-in-the-new-one").exists());
+        let left = fs::read_dir(folder.path().join("Applications")).unwrap();
+        assert_eq!(left.count(), 1);
+        put_back(&app).unwrap();
+        assert_eq!(fs::read(app.join("Contents/version")).unwrap(), b"old");
+
+        assert!(swap(&folder.path().join("missing"), &app).is_err());
+        assert_eq!(fs::read(app.join("Contents/version")).unwrap(), b"old");
     }
 
     #[test]

@@ -43,6 +43,8 @@ const SMALLEST_WINDOW: (f32, f32) = (320.0, 480.0);
 /// machine without a GPU.
 const SMOKE_TEST: &str = "--smoke-test";
 const SMOKE_TIME: Duration = Duration::from_secs(2);
+/// Between looks at whether the daily check for an update is due.
+const UPDATE_LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
 
 fn main() {
     let is_smoke_test = std::env::args().any(|argument| argument == SMOKE_TEST);
@@ -93,6 +95,12 @@ fn main() {
             });
         } else {
             add_tray(&handle);
+            thread::spawn(move || {
+                loop {
+                    thread::sleep(UPDATE_LOOK_EVERY);
+                    handle.update(|state, _| state.pass_time());
+                }
+            });
         }
     });
     app.on_ready(move |_| {
@@ -102,6 +110,28 @@ fn main() {
     })
     .run();
     // `run` can end the process, so nothing may follow it.
+}
+
+/// Quits and starts the program that is now in the place of this one.
+fn restart(tx: &mut rune::Tx) {
+    // The package of Linux replaced the file, and the system then calls this program's own path
+    // "... (deleted)". Rune takes that path as it is, so it would start nothing.
+    #[cfg(target_os = "linux")]
+    if let Ok(program) = std::env::current_exe()
+        && let Some(path) = program
+            .to_str()
+            .and_then(|path| path.strip_suffix(" (deleted)"))
+    {
+        // The new program waits for this one to end, as after `Tx::relaunch`.
+        let started = std::process::Command::new(path)
+            .env("RUNE_RELAUNCH_AFTER", std::process::id().to_string())
+            .spawn();
+        if started.is_ok() {
+            tx.quit();
+        }
+        return;
+    }
+    tx.relaunch();
 }
 
 fn spec() -> AppSpec<State> {

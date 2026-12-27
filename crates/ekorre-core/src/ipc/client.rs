@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     io::{self, BufReader, Write},
+    path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -33,6 +34,7 @@ use crate::{
 pub struct Client {
     connection: Arc<Connection>,
     daemon_version: String,
+    installs_updates: bool,
 }
 
 /// Events in the order the daemon sent them. Ends when the connection does. Nothing arrives before
@@ -59,8 +61,8 @@ const HELLO_ID: u64 = 1;
 
 /// Runs before the reader thread starts, so nothing here has to wait its turn. The daemon says
 /// nothing more until the next request, so the buffer can go.
-/// Returns the version of the daemon.
-fn say_hello(mut stream: &Stream) -> Result<String, ClientError> {
+/// Returns the version of the daemon, and whether it installs updates.
+fn say_hello(mut stream: &Stream) -> Result<(String, bool), ClientError> {
     let hello = encode_line(&ClientMessage {
         id: HELLO_ID,
         request: Request::Hello {
@@ -73,7 +75,11 @@ fn say_hello(mut stream: &Stream) -> Result<String, ClientError> {
     let _ = stream.write_all(&hello);
     match read_line(&mut BufReader::new(stream)) {
         Ok(Some(ServerMessage::Response { outcome, .. })) => match outcome {
-            Outcome::Ok(Response::Welcome { daemon_version, .. }) => Ok(daemon_version),
+            Outcome::Ok(Response::Welcome {
+                daemon_version,
+                installs_updates,
+                ..
+            }) => Ok((daemon_version, installs_updates)),
             Outcome::Ok(_) => Err(ClientError::UnexpectedReply),
             Outcome::Error(error) => Err(ClientError::Refused(error)),
         },
@@ -98,7 +104,7 @@ impl Client {
             .to_fs_name::<GenericFilePath>()
             .and_then(Stream::connect)
             .map_err(ClientError::Unreachable)?;
-        let daemon_version = say_hello(&stream)?;
+        let (daemon_version, installs_updates) = say_hello(&stream)?;
         let connection = Arc::new(Connection {
             stream,
             last_id: Mutex::new(HELLO_ID),
@@ -118,6 +124,7 @@ impl Client {
         let client = Self {
             connection,
             daemon_version,
+            installs_updates,
         };
         Ok((client, Events(events)))
     }
@@ -126,6 +133,11 @@ impl Client {
     /// older one running.
     pub fn daemon_version(&self) -> &str {
         &self.daemon_version
+    }
+
+    /// Whether [`Client::prepare_update`] works for this copy of Ekorre.
+    pub fn installs_updates(&self) -> bool {
+        self.installs_updates
     }
 
     /// Sends a request and waits for its reply.
@@ -261,6 +273,17 @@ impl Client {
     /// The version of the newest release.
     pub fn check_for_update(&self) -> Result<String, ClientError> {
         ask!(self, Request::CheckForUpdate, Response::LatestRelease { version } => version)
+    }
+
+    /// Fetches and checks the newest release. Returns its version for [`Client::install_update`], and
+    /// the new desktop app, which has to be in place before that. Only macOS has one.
+    pub fn prepare_update(&self) -> Result<(String, Option<PathBuf>), ClientError> {
+        ask!(self, Request::PrepareUpdate, Response::UpdateReady { version, app } => (version, app))
+    }
+
+    /// Returns when the installer starts. When it works, the connection ends soon after.
+    pub fn install_update(&self, version: String) -> Result<(), ClientError> {
+        ask!(self, Request::InstallUpdate { version }, Response::Done => ())
     }
 
     pub fn close_lease(&self, lease: Uuid) -> Result<(), ClientError> {

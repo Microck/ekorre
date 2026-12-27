@@ -45,6 +45,14 @@ pub(crate) fn status_of(head: &[u8]) -> Option<u16> {
     std::str::from_utf8(code).ok()?.parse().ok()
 }
 
+/// The value of a header in the head of an answer.
+pub(crate) fn header<'a>(head: &'a [u8], wanted: &str) -> Option<&'a str> {
+    head.split(|byte| *byte == b'\n')
+        .filter_map(|line| std::str::from_utf8(line).ok()?.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+        .map(|(_, value)| value.trim())
+}
+
 /// The value of `Proxy-Authorization` for a login.
 pub(crate) fn basic_login(login: &Credentials) -> String {
     let login = format!("{}:{}", login.username, login.password.expose());
@@ -245,7 +253,7 @@ async fn read_chunk_size(from: &mut (impl AsyncBufRead + Unpin)) -> io::Result<u
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, ProxyRequest, Target, status_of, with_close};
+    use super::{Body, ProxyRequest, Target, header, status_of, with_close};
 
     #[test]
     fn rewrites_a_plain_request_for_the_web_server() {
@@ -271,6 +279,13 @@ mod tests {
             with_close(head),
             b"HTTP/1.0 200 OK\nConnection: close\r\nDate: x\nName: \xe9\n\n"
         );
+    }
+
+    #[test]
+    fn finds_a_header_in_any_case() {
+        let head = b"HTTP/1.1 302 Found\r\nServer: x\r\nlocation: https://a.test/b:c\r\n\r\n";
+        assert_eq!(header(head, "Location"), Some("https://a.test/b:c"));
+        assert_eq!(header(head, "content-length"), None);
     }
 
     #[test]

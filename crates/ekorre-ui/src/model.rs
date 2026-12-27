@@ -53,6 +53,8 @@ const LATEST_RELEASE: &str = "latest_release";
 /// The page of one release follows, such as "0.1.2".
 const RELEASE_PAGE: &str = "https://github.com/Microck/ekorre/releases/tag/v";
 const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// After this long without a service, the window says so. The update can still end well.
+const INSTALL_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 pub enum Daemon {
     Starting,
@@ -149,13 +151,17 @@ pub enum Field {
     ExitCheck,
 }
 
-/// What is known about newer releases. Ekorre only tells the user, who downloads and installs one.
+/// What is known about newer releases. The user decides when one gets installed.
 pub struct Updates {
     /// Whether to look once a day.
     pub is_automatic: bool,
     /// When the last check began, so that failures do not repeat all day either.
     last_check: Option<UnixMillis>,
     pub found: Found,
+    /// Whether the user started an update. This window then waits for the newer service and starts again.
+    pub installing: bool,
+    /// Since when the service has been gone. The download before that may take long.
+    gone_since: Option<UnixMillis>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -295,6 +301,8 @@ impl State {
                     .get::<String>(LATEST_RELEASE)
                     .filter(|latest| is_newer(latest))
                     .map_or(Found::Unknown, Found::Newer),
+                installing: false,
+                gone_since: None,
             },
             prefs_file: prefs.path().map(Path::to_owned),
             now: SystemTime::now().into(),
@@ -358,6 +366,7 @@ impl State {
     pub fn banner(&self) -> Banner {
         match &self.daemon {
             Daemon::Starting => Banner::starting(),
+            Daemon::Offline(_) if self.is_updating() => Banner::updating(),
             Daemon::Offline(problem) => {
                 let banner = Banner::offline(problem, self.setup);
                 if self.is_setting_up() {
@@ -479,6 +488,8 @@ impl State {
                 self.daemon = Daemon::Online(snapshot);
                 self.load_settings(None);
                 self.note_country();
+                self.updates.gone_since = None;
+                self.finish_update(tx);
             }
             Update::Offline(problem) => {
                 self.launches.clear();
@@ -492,6 +503,7 @@ impl State {
                     self.notice.take_if(|notice| !notice.is_error);
                 }
                 self.setup.refresh();
+                self.updates.gone_since.get_or_insert(self.now);
                 self.daemon = Daemon::Offline(problem);
             }
             Update::Event(event) => self.hear(event, tx),
@@ -511,6 +523,9 @@ impl State {
                     // Most checks start by themselves, so a failure shows only on their page.
                     Err(message) if task == Task::CheckForUpdate => {
                         self.note_release(Found::Failed(message), tx);
+                    }
+                    Err(message) if task == Task::InstallUpdate => {
+                        self.update_failed(&message, tx);
                     }
                     Ok(reply) => self.finish(&task, reply, tx),
                     Err(message) => self.fail(format!("{} {message}", failed(&task)), tx),
@@ -586,6 +601,11 @@ impl State {
             Event::VpnConflict { name } => snapshot.other_vpn = Some(name),
             Event::InventoryChanged => {}
             Event::LeaseEnded { lease } => self.launches.retain(|(id, _, _)| *id != lease),
+            // Another window may have started it.
+            Event::UpdateFailed { reason } if self.updates.installing => {
+                self.update_failed(&reason, tx);
+            }
+            Event::UpdateFailed { .. } => {}
         }
     }
 
@@ -739,23 +759,38 @@ impl State {
         }
     }
 
-    /// Whether a proxy carries traffic now. The daemon refuses to check without one.
+    /// Whether the daemon can reach GitHub: through the proxy, or directly while Ekorre is idle. It
+    /// refuses while it blocks traffic.
     pub fn can_check_for_update(&self) -> bool {
-        self.online()
-            .is_some_and(|online| matches!(online.status.state, TunnelState::Connected { .. }))
+        self.online().is_some_and(|online| {
+            let state = &online.status.state;
+            state.is_idle() || matches!(state, TunnelState::Connected { .. })
+        })
     }
 
-    /// Everything that the daemon says ends here, and it reports usage while traffic flows. So a long
-    /// connection gets its daily check without a timer, and an idle one stays quiet.
+    /// Whether Ekorre can install a newer release itself. Otherwise something else installed it.
+    pub fn can_install_update(&self) -> bool {
+        self.online().is_some_and(|online| online.installs_updates)
+            && self.setup != Setup::MoveFirst
+            // The archive of macOS has no app that this window could replace.
+            && !(cfg!(target_os = "macos") && self.setup == Setup::Elsewhere)
+    }
+
+    /// Everything that the daemon says ends here. An idle one says nothing for days, so `main` calls
+    /// [`Self::pass_time`] as well.
     fn check_when_due(&mut self) {
-        let is_due = self.updates.last_check.is_none_or(|last| {
-            // A clock that went back must not put the next check off.
-            let since = self.now.0.checked_sub(last.0);
-            since.is_none_or(|since| u128::from(since) >= UPDATE_CHECK_EVERY.as_millis())
-        });
+        // A clock that went back must not put the next check off.
+        let is_due = since(self.updates.last_check, self.now)
+            .is_none_or(|since| since >= UPDATE_CHECK_EVERY);
         if self.updates.is_automatic && is_due && self.can_check_for_update() {
             self.check_for_update();
         }
+    }
+
+    /// For the hours in which nothing else happens.
+    pub fn pass_time(&mut self) {
+        self.now = SystemTime::now().into();
+        self.check_when_due();
     }
 
     pub fn check_for_update(&mut self) {
@@ -787,10 +822,17 @@ impl State {
 
     pub fn update_status(&self) -> String {
         match &self.updates.found {
+            Found::Newer(version) if self.updates.installing => format!(
+                "Downloading Ekorre {version}. Your internet pauses for a few seconds while it \
+                 installs, and then Ekorre opens again."
+            ),
             Found::Newer(version) => format!("Ekorre {version} is available."),
             _ if self.is_busy(&Task::CheckForUpdate) => "Checking for updates.".to_owned(),
+            _ if self.online().is_none() => {
+                "Ekorre cannot check while its background service is not running.".to_owned()
+            }
             _ if !self.can_check_for_update() => {
-                "Connect to check. Ekorre looks for updates only through your proxy.".to_owned()
+                "Ekorre is blocking your traffic, so it cannot check now.".to_owned()
             }
             Found::Unknown => "Not checked since Ekorre started.".to_owned(),
             Found::Newest => "Ekorre is up to date.".to_owned(),
@@ -798,7 +840,46 @@ impl State {
         }
     }
 
-    /// Opens the page of the newer release in the browser. Installing it is up to the user.
+    pub fn install_update(&mut self) {
+        if self.can_install_update() && !self.updates.installing {
+            self.notice = None;
+            self.updates.installing = true;
+            self.start(Task::InstallUpdate, Service::install_update);
+        }
+    }
+
+    /// Whether the service is gone because an update replaces it.
+    fn is_updating(&self) -> bool {
+        let gone = since(self.updates.gone_since, self.now);
+        self.updates.installing && gone.is_none_or(|gone| gone < INSTALL_LIMIT)
+    }
+
+    fn update_failed(&mut self, reason: &str, tx: &mut Tx) {
+        self.updates.installing = false;
+        self.service.undo_update();
+        self.fail(format!("{} {reason}", failed(&Task::InstallUpdate)), tx);
+    }
+
+    /// A daemon is there again after the user started an update. The files of this program are new
+    /// as well when the daemon is.
+    fn finish_update(&mut self, tx: &mut Tx) {
+        let Some(running) = self.online().map(|online| online.daemon_version.clone()) else {
+            return;
+        };
+        if running == env!("CARGO_PKG_VERSION") && !self.updates.installing {
+            self.service.finish_update();
+        }
+        if !std::mem::take(&mut self.updates.installing) {
+            return;
+        }
+        if is_newer(&running) {
+            crate::restart(tx);
+        } else {
+            self.update_failed("The version from before is running again.", tx);
+        }
+    }
+
+    /// Opens the page of the newer release in the browser, when Ekorre cannot install it itself.
     pub fn open_release(&mut self, tx: &mut Tx) {
         if let Some(version) = self.newer_release() {
             let page = format!("{RELEASE_PAGE}{version}");
@@ -1327,6 +1408,11 @@ fn version(text: &str) -> Vec<u32> {
     numbers.unwrap_or_default()
 }
 
+/// How long ago something was. `None` when it never was, or when the clock went back.
+fn since(then: Option<UnixMillis>, now: UnixMillis) -> Option<Duration> {
+    now.0.checked_sub(then?.0).map(Duration::from_millis)
+}
+
 /// Whether a release is newer than this program. A build from source can be ahead of all of them.
 fn is_newer(release: &str) -> bool {
     version(release) > version(env!("CARGO_PKG_VERSION"))
@@ -1395,6 +1481,7 @@ fn failed(task: &Task) -> &'static str {
         Task::ImportConfig => "The configuration was not replaced.",
         Task::BrowserLink => "Could not run the browser native host.",
         Task::CheckForUpdate => "Could not check for updates.",
+        Task::InstallUpdate => "Ekorre was not updated.",
         Task::Setup(Change::Install) => "Ekorre was not set up.",
         Task::Setup(Change::Authorize) => "This account was not allowed.",
         Task::Setup(Change::Remove) => "The background service was not removed.",

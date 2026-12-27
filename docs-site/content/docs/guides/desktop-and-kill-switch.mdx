@@ -112,9 +112,11 @@ Under **Settings** -> **Network**:
 
 ## Check for updates
 
-While Ekorre is connected, the desktop window looks for a newer release once a day. The request goes only through your proxy and uses about 10 KB of its data. If you are disconnected or blocked, Ekorre does not check.
+The desktop window looks for a newer release once a day. While you are connected, the request goes only through your proxy and uses about 10 KB of its data. While you are disconnected, Ekorre asks GitHub directly. While Ekorre blocks your traffic, it does not check.
 
-When there is a newer release, the tray menu shows **Download Ekorre** with its version, and **Settings** -> **About** shows **Download**. Both open the release page in your browser. Ekorre never downloads or installs an update by itself.
+When there is a newer release, the tray menu shows **Update to Ekorre** with its version, and **Settings** -> **About** shows **Update**. Press either one, and Ekorre downloads the release, checks its signature, installs it and opens again. The download is 20 to 28 MB and uses your proxy's data while you are connected. Your internet pauses for a few seconds during the installation, and separate windows close. If you were connected, Ekorre blocks traffic until it has connected again. Nothing is installed until you press **Update**.
+
+The Windows installer, the macOS app and the `.deb` update this way. Update Scoop and archive installs the way you installed them. There, Ekorre shows **Download**, which opens the release page.
 
 Under **Settings** -> **About**, click **Check now** to check at once, or turn off **Check for updates** to stop the daily check.
 

@@ -9,16 +9,17 @@ use ekorre_core::{
     ipc::{Event, IpcError, Outcome, Request, Response},
     provider_presets,
 };
-use ekorre_net::{ProbeRequest, SessionUser};
-use tokio::sync::oneshot;
+use ekorre_net::{ProbeRequest, Road, SessionUser};
+use tokio::sync::{oneshot, watch};
 use tracing::warn;
 use uuid::Uuid;
 
-use super::{Daemon, Message};
+use super::{Daemon, Message, Update};
 use crate::{
     leases::{Choice, OpenLease},
     network::{Command, open_way},
     store::{Store, failed, invalid, no_proxy, no_source, not_found, unreadable},
+    updates,
 };
 
 type Reply = Result<Response, IpcError>;
@@ -43,11 +44,13 @@ impl Daemon {
             Request::Hello { .. } | Request::Subscribe => Err(invalid(
                 "This request belongs at the start of a connection.",
             )),
-            // These three take time, and their tasks answer.
+            // These take time, and their tasks answer.
             Request::OpenLease { country } => return self.open_lease(connection, country, reply),
             Request::Probe { source, country } => return self.probe(source, country, reply),
             Request::CheckForUpdate => return self.check_for_update(reply),
+            Request::PrepareUpdate => return self.prepare_update(reply),
             Request::CloseLease { lease } => self.close_lease(connection, lease),
+            Request::InstallUpdate { version } => self.install_update(&version, user),
             Request::GetStatus => Ok(Response::Status {
                 status: self.status(),
             }),
@@ -357,29 +360,72 @@ impl Daemon {
         });
     }
 
-    /// Goes only where the traffic of the tunnel goes. Without a proxy in use there is no check, so
-    /// it can neither show the user's own address nor get around a block.
     fn check_for_update(&self, reply: oneshot::Sender<Outcome>) {
-        let mut route = self.channels.route.subscribe();
-        let Some(via) = route.borrow_and_update().clone() else {
-            let error = invalid("Ekorre looks for updates only while it is connected.");
-            return drop(reply.send(Outcome::Error(error)));
-        };
         let connector = self.connector.clone();
+        let latest = on_the_road(self.road.subscribe(), async move |road| {
+            connector.latest_release(&road).await.map_err(|error| {
+                warn!(%error, "the check for an update failed");
+                updates::no_answer(&road)
+            })
+        });
         tokio::spawn(async move {
-            let latest = tokio::select! {
-                // The proxy is no longer in use, so the check ends with the connection.
-                _ = route.changed() => Err(failed("The connection changed. Try again.")),
-                latest = connector.latest_release(&via) => latest.map_err(|error| {
-                    warn!(%error, "the check for an update failed");
-                    failed("GitHub gave no answer through your proxy.")
-                }),
-            };
-            let _ = reply.send(match latest {
+            let _ = reply.send(match latest.await {
                 Ok(version) => Outcome::Ok(Response::LatestRelease { version }),
                 Err(error) => Outcome::Error(error),
             });
         });
+    }
+
+    fn prepare_update(&mut self, reply: oneshot::Sender<Outcome>) {
+        let refuse =
+            |reply: oneshot::Sender<Outcome>, error| drop(reply.send(Outcome::Error(error)));
+        let Some(installer) = self.updates.installer else {
+            return refuse(
+                reply,
+                invalid(
+                    "This copy of Ekorre cannot update itself. Update it the way you installed it.",
+                ),
+            );
+        };
+        if matches!(self.update, Update::Busy) {
+            return refuse(reply, invalid("An update is already on its way."));
+        }
+        self.update = Update::Busy;
+        let (connector, key) = (self.connector.clone(), self.updates.key.clone());
+        let folder = self.state_dir.path().to_owned();
+        let downloaded = on_the_road(self.road.subscribe(), async move |road| {
+            updates::download(&connector, &road, &key, installer, &folder).await
+        });
+        let messages = self.channels.messages.clone();
+        tokio::spawn(async move {
+            // A change of the connection ends the download, but not what comes after it.
+            let result = match downloaded.await {
+                Ok(package) => updates::unpack(installer, package).await,
+                Err(error) => Err(error),
+            };
+            let _ = messages.send(Message::UpdatePrepared { result, reply });
+        });
+    }
+
+    fn install_update(&mut self, version: &str, user: SessionUser) -> Reply {
+        let Some(installer) = self.updates.installer else {
+            return Err(invalid("This copy of Ekorre cannot update itself."));
+        };
+        let ready = match std::mem::replace(&mut self.update, Update::Busy) {
+            // Another client may have prepared another release since.
+            Update::Ready(ready) if ready.version == version => ready,
+            other => {
+                self.update = other;
+                return Err(invalid("No update is ready."));
+            }
+        };
+        let folder = self.state_dir.path().to_owned();
+        let messages = self.channels.messages.clone();
+        tokio::spawn(async move {
+            let reason = updates::install(installer, ready, user, folder).await;
+            let _ = messages.send(Message::UpdateFailed { reason });
+        });
+        Ok(Response::Done)
     }
 
     fn examine(&self, source: SourceId, country: Option<CountryCode>) -> Result<Subject, IpcError> {
@@ -454,5 +500,22 @@ impl Daemon {
         if let Err(error) = self.state_dir.save_connection(country) {
             warn!(kind = %error.kind(), "could not save the chosen country");
         }
+    }
+}
+
+/// Goes where the traffic of other programs goes: through the proxy while connected, and directly
+/// while Ekorre is idle. When that changes, what `ask` does ends with its connections.
+async fn on_the_road<T, F: Future<Output = Result<T, IpcError>>>(
+    mut watched: watch::Receiver<Option<Road>>,
+    ask: impl FnOnce(Road) -> F,
+) -> Result<T, IpcError> {
+    let Some(road) = watched.borrow_and_update().clone() else {
+        return Err(invalid(
+            "Ekorre is blocking your traffic, so it cannot reach GitHub now.",
+        ));
+    };
+    tokio::select! {
+        _ = watched.changed() => Err(failed("The connection changed. Try again.")),
+        answer = ask(road) => answer,
     }
 }

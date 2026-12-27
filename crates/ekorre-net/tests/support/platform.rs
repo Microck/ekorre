@@ -1,6 +1,7 @@
 //! A platform that changes nothing and remembers what it was told.
 
 use std::{
+    collections::HashMap,
     io,
     net::{IpAddr, SocketAddr},
     os::fd::IntoRawFd,
@@ -14,7 +15,10 @@ use ekorre_net::{
     FirewallPolicy, PlatformError, PlatformEvent, PlatformNetwork, SessionUser, TunnelDevice,
 };
 use socket2::{Domain, Socket, Type};
-use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, broadcast};
+use tokio::{
+    net::TcpStream,
+    sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, broadcast},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -36,6 +40,9 @@ pub struct TestPlatform {
     marked_sockets: AtomicUsize,
     /// Held by a test that wants routes to take time.
     routes: AsyncMutex<()>,
+    /// Where `host:port` leads without a proxy.
+    direct: Mutex<HashMap<String, SocketAddr>>,
+    dialed_directly: Mutex<Vec<String>>,
     /// Reported by `system_resolvers`. Empty by default.
     resolvers: Mutex<Vec<IpAddr>>,
     /// The other end of the open tunnel. Dropping it ends the engine.
@@ -52,6 +59,8 @@ impl Default for TestPlatform {
             desktop_missing: AtomicBool::new(false),
             marked_sockets: AtomicUsize::new(0),
             routes: AsyncMutex::default(),
+            direct: Mutex::default(),
+            dialed_directly: Mutex::default(),
             resolvers: Mutex::default(),
             tunnel: Mutex::default(),
             events: broadcast::Sender::new(16),
@@ -96,6 +105,17 @@ impl TestPlatform {
 
     pub fn set_resolvers(&self, resolvers: Vec<IpAddr>) {
         *self.resolvers.lock().unwrap() = resolvers;
+    }
+
+    /// Makes `authority` lead to `server` for whoever uses no proxy.
+    pub fn route_direct(&self, authority: &str, server: SocketAddr) {
+        let mut direct = self.direct.lock().unwrap();
+        direct.insert(authority.to_owned(), server);
+    }
+
+    /// Everything that was dialed without a proxy.
+    pub fn dialed_directly(&self) -> Vec<String> {
+        self.dialed_directly.lock().unwrap().clone()
     }
 
     pub fn marked_sockets(&self) -> usize {
@@ -169,6 +189,13 @@ impl PlatformNetwork for TestPlatform {
     fn mark(&self, _: &Socket) -> io::Result<()> {
         self.marked_sockets.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    async fn dial_direct(&self, host: &str, port: u16) -> io::Result<TcpStream> {
+        let authority = format!("{host}:{port}");
+        let server = self.direct.lock().unwrap().get(&authority).copied();
+        self.dialed_directly.lock().unwrap().push(authority);
+        TcpStream::connect(server.ok_or(io::ErrorKind::HostUnreachable)?).await
     }
 
     async fn set_system_proxy(
