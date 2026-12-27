@@ -232,29 +232,43 @@ pub struct Machine {
     last_failure: Option<UpstreamFailure>,
     /// Since the user last chose a country or a connection last worked. Picks the next delay.
     retries: usize,
+    /// A startup error that stays fatal even after the user lifts an active firewall block.
+    fatal: Option<ErrorReason>,
+    /// An idle `ApplyBlock` has been emitted and not yet confirmed or superseded.
+    pending_block: bool,
 }
 
 impl Machine {
     /// The daemon applies the block that `settings` ask for before it calls this.
     pub fn new(settings: &Settings) -> Self {
-        Self::with_state(TunnelState::Disconnected {
-            blocking: blocks_while_idle(settings),
-            resume: None,
-        })
+        Self::with_state(
+            TunnelState::Disconnected {
+                blocking: blocks_while_idle(settings),
+                resume: None,
+            },
+            None,
+        )
     }
 
     /// For a daemon that cannot read its configuration or open its secret store.
     pub fn failed(reason: ErrorReason) -> Self {
-        Self::with_state(TunnelState::Error { reason })
+        let fatal = matches!(
+            reason,
+            ErrorReason::ConfigUnreadable { .. } | ErrorReason::SecretStoreFailed { .. }
+        )
+        .then(|| reason.clone());
+        Self::with_state(TunnelState::Error { reason }, fatal)
     }
 
-    fn with_state(state: TunnelState) -> Self {
+    fn with_state(state: TunnelState, fatal: Option<ErrorReason>) -> Self {
         Self {
             state,
             attempt: 0,
             source: None,
             last_failure: None,
             retries: 0,
+            fatal,
+            pending_block: false,
         }
     }
 
@@ -280,20 +294,19 @@ impl Machine {
         }
         let attempt = self.attempt;
         match (input, self.state.clone()) {
+            (Input::FirewallFailed { .. }, _) if self.fatal.is_some() => {
+                self.pending_block = false;
+                Vec::new()
+            }
             (Input::FirewallFailed { detail }, _) => {
+                self.pending_block = false;
                 self.state = Error {
                     reason: ErrorReason::FirewallFailed { detail },
                 };
                 Vec::new()
             }
 
-            (
-                Input::Connect { .. },
-                Error {
-                    reason:
-                        ErrorReason::ConfigUnreadable { .. } | ErrorReason::SecretStoreFailed { .. },
-                },
-            ) => Vec::new(),
+            (Input::Connect { .. }, _) if self.fatal.is_some() => Vec::new(),
             (Input::Connect { country }, _) => {
                 self.retries = 0;
                 self.begin(country, settings)
@@ -305,7 +318,19 @@ impl Machine {
                     ..
                 },
             )
-            | (Input::Recheck, Connected { country, .. } | Blocked { country, .. })
+            | (Input::Recheck, Connected { country, .. })
+            | (
+                Input::Recheck,
+                Blocked {
+                    country,
+                    reason:
+                        BlockReason::UpstreamFailed { .. }
+                        | BlockReason::NoProxyForCountry
+                        | BlockReason::TunnelFailed { .. }
+                        | BlockReason::Offline,
+                    ..
+                },
+            )
             | (
                 Input::CapCleared,
                 Blocked {
@@ -423,6 +448,7 @@ impl Machine {
                 if settings.failover {
                     // The daemon answers `NoProxyLeft` when nothing else may be tried, as with a
                     // sticky account.
+                    self.source = None;
                     self.last_failure = Some(failure);
                     self.state = Connecting {
                         country,
@@ -472,10 +498,13 @@ impl Machine {
                     blocking,
                     resume: None,
                 },
-            ) if blocking != blocks_while_idle(settings) => self.settle(settings),
+            ) if (blocking || self.pending_block) != blocks_while_idle(settings) => {
+                self.settle(settings)
+            }
             (Input::FirewallReady { .. }, Disconnected { resume: None, .. })
                 if blocks_while_idle(settings) =>
             {
+                self.pending_block = false;
                 self.state = Disconnected {
                     blocking: true,
                     resume: None,
@@ -483,7 +512,28 @@ impl Machine {
                 Vec::new()
             }
 
-            (Input::SignIn { until }, Connecting { country, .. } | Blocked { country, .. }) => {
+            (
+                Input::SignIn { until },
+                Connecting {
+                    country,
+                    mode: Mode::Tunnel,
+                    ..
+                },
+            )
+            | (
+                Input::SignIn { until },
+                Blocked {
+                    country,
+                    mode: Mode::Tunnel,
+                    reason:
+                        BlockReason::UpstreamFailed { .. }
+                        | BlockReason::NoProxyForCountry
+                        | BlockReason::TunnelFailed { .. }
+                        | BlockReason::Offline,
+                    ..
+                },
+            ) => {
+                self.pending_block = false;
                 let resume = Some(Resume { country, at: until });
                 self.state = Disconnected {
                     blocking: false,
@@ -501,6 +551,7 @@ impl Machine {
         self.attempt += 1;
         self.source = None;
         self.last_failure = None;
+        self.pending_block = false;
         self.state = TunnelState::Connecting {
             country,
             mode: settings.mode,
@@ -514,13 +565,20 @@ impl Machine {
     /// `FirewallReady` confirms it.
     fn settle(&mut self, settings: &Settings) -> Vec<Effect> {
         self.attempt += 1;
+        if let Some(reason) = self.fatal.clone() {
+            self.pending_block = false;
+            self.state = TunnelState::Error { reason };
+            return vec![Effect::ReleaseFirewall];
+        }
         self.state = TunnelState::Disconnected {
             blocking: false,
             resume: None,
         };
         if blocks_while_idle(settings) {
+            self.pending_block = true;
             vec![Effect::ApplyBlock]
         } else {
+            self.pending_block = false;
             vec![Effect::ReleaseFirewall]
         }
     }

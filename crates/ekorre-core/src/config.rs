@@ -169,6 +169,8 @@ pub enum ConfigError {
     DuplicateSource(String),
     #[error("proxy {0} has a bad host or port")]
     BadEndpoint(String),
+    #[error("proxy {0} has an invalid username")]
+    BadUsername(String),
     #[error("account {id}: {error}")]
     BadAccount { id: String, error: TemplateError },
     #[error(transparent)]
@@ -204,6 +206,14 @@ impl Config {
                 ProxySource::Static(proxy) if !is_host(&proxy.host) || proxy.port == 0 => {
                     return Err(ConfigError::BadEndpoint(id.short()));
                 }
+                ProxySource::Static(proxy)
+                    if proxy
+                        .username
+                        .as_deref()
+                        .is_some_and(|u| u.contains(|c: char| c.is_ascii_control())) =>
+                {
+                    return Err(ConfigError::BadUsername(id.short()));
+                }
                 ProxySource::Static(_) => {}
                 ProxySource::Account(account) => {
                     account
@@ -223,12 +233,19 @@ impl Config {
     /// that is too long would lock the user out of their own proxies. So the daemon asks this
     /// before it saves anything. A number alone does not settle it, because logins can be long.
     pub fn check_size(&self) -> Result<(), ConfigError> {
+        const PROBE_BYTES: usize = 780;
         let found = self.sources.len();
         if found > MAX_SOURCES {
             return Err(ConfigError::TooManySources { found });
         }
-        let longest_reply = frame::encode(self).len() + found * VIEW_BYTES + ENVELOPE_BYTES;
-        if longest_reply > MAX_MESSAGE_BYTES {
+        let views: Vec<_> = self
+            .sources
+            .iter()
+            .map(|source| source.view(None))
+            .collect();
+        let config_bound = frame::encode(self).len() + found * VIEW_BYTES + ENVELOPE_BYTES;
+        let sources_bound = frame::encode(&views).len() + found * PROBE_BYTES + ENVELOPE_BYTES;
+        if config_bound.max(sources_bound) > MAX_MESSAGE_BYTES {
             return Err(ConfigError::TooLong);
         }
         Ok(())
@@ -267,6 +284,9 @@ impl ConfigExport {
 
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.config.validate()?;
+        if frame::encode(self).len() + ENVELOPE_BYTES > MAX_MESSAGE_BYTES {
+            return Err(ConfigError::TooLong);
+        }
         let known: HashSet<SourceId> = self.config.sources.iter().map(ProxySource::id).collect();
         match self
             .secrets
@@ -350,15 +370,11 @@ impl StaticProxy {
         let asking = country.and_then(|country| Some(self.line()?.username_for(country)));
         let username = asking.or_else(|| self.username.clone());
         let password = password.cloned().unwrap_or_else(|| Secret::new(""));
-        let has_login = username.is_some() || !password.expose().is_empty();
         UpstreamProxy {
             scheme: self.scheme,
             host: self.host.clone(),
             port: self.port,
-            credentials: has_login.then(|| Credentials {
-                username: username.unwrap_or_default(),
-                password,
-            }),
+            credentials: Credentials::unless_empty(username.unwrap_or_default(), password),
         }
     }
 }

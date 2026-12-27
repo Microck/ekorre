@@ -281,3 +281,35 @@ fn an_old_check_says_nothing_about_a_line_that_asks_for_a_country() {
     assert!(!line.is_disputed(country("DE"), Some(&new)));
     assert_eq!(asking_line(None).countries(Some(&old)), []);
 }
+
+#[test]
+fn source_view_host_strips_ipv6_brackets_and_group_by_country_deduplicates() {
+    let ipv6 = ProxySource::Static(StaticProxy {
+        id: SourceId::random(),
+        scheme: Scheme::Socks5,
+        host: "2001:db8::7".into(),
+        port: 1080,
+        username: None,
+        country: Some(country("SE")),
+    });
+    let view = ipv6.view(None);
+    assert_eq!(view.label, "[2001:db8::7]:1080");
+    assert_eq!(view.host(), Some("2001:db8::7"));
+
+    let mut template = ekorre_core::provider_presets().remove(0);
+    template.rotating.endpoint = "custom.example.com:80".into();
+    let dup = ProxySource::Account(ekorre_core::ProviderAccount {
+        id: SourceId::random(),
+        spec: ekorre_core::AccountSpec {
+            template,
+            scheme: Scheme::Http,
+            username: "alice".into(),
+            port: None,
+            countries: vec![country("SE"), country("SE")],
+            session: ekorre_core::SessionMode::Rotating,
+        },
+    });
+    let entries = group_by_country(&[dup], |_| None);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].sources, 1);
+}

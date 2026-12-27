@@ -125,6 +125,12 @@ fn code(error: &TemplateError) -> &'static str {
         TemplateError::PortMissing => "port_missing",
         TemplateError::StickyUnsupported => "sticky_unsupported",
         TemplateError::NoCountries => "no_countries",
+        TemplateError::EmptyId => "empty_id",
+        TemplateError::EmptyName => "empty_name",
+        TemplateError::BadDocumentedPort => "bad_documented_port",
+        TemplateError::ControlCharacter => "control_character",
+        TemplateError::UsernameMissing => "username_missing",
+        TemplateError::DuplicateCountry => "duplicate_country",
     }
 }
 
@@ -441,4 +447,119 @@ fn explicit_session_choices_use_the_gateway_without_rewriting_pasted_lines() {
             assert_eq!(login.password.expose(), "pw");
         }
     }
+}
+
+#[test]
+fn webshare_plain_username_keeps_hyphenated_country_like_usernames() {
+    let webshare = preset("webshare-residential");
+    for bare in ["alice-de", "team-us", "user-in", "alice-de-1"] {
+        assert_eq!(webshare.plain_username(bare), bare, "{bare}");
+    }
+    assert_eq!(webshare.plain_username("alice-de-se-rotate"), "alice-de");
+    assert_eq!(webshare.plain_username("alice-de-SE-12345678"), "alice-de");
+}
+
+#[test]
+fn with_session_is_reentrant_across_duration_changes() {
+    use ekorre_core::ProxySource;
+    let se = "SE".parse().unwrap();
+    for (id, first, second) in [
+        ("decodo-residential", 15, 30),
+        ("oxylabs-residential", 20, 45),
+        ("iproyal-residential", 15, 60),
+    ] {
+        let base = ProxySource::Account(ekorre_core::ProviderAccount {
+            id: SourceId::random(),
+            spec: AccountSpec {
+                template: preset(id),
+                scheme: Scheme::Http,
+                username: "alice".into(),
+                port: None,
+                countries: vec![se],
+                session: SessionMode::Sticky,
+            },
+        });
+        let once = base
+            .with_session(se, SessionMode::Sticky, Some(first))
+            .unwrap();
+        let (_, opts1) = once.session_account(se).unwrap();
+        assert_eq!(opts1.minutes, Some(first), "{id}");
+        assert!(opts1.limits.is_some(), "{id}");
+
+        let twice = once
+            .with_session(se, SessionMode::Sticky, Some(second))
+            .unwrap();
+        let (_, opts2) = twice.session_account(se).unwrap();
+        assert_eq!(opts2.minutes, Some(second), "{id}");
+    }
+}
+
+#[test]
+fn picks_country_for_uses_self_and_validation_rejects_bad_templates_and_accounts() {
+    let custom = ProviderTemplate {
+        id: "custom-gw".into(),
+        name: "Custom GW".into(),
+        schemes: vec![Scheme::Http],
+        rotating: EndpointTemplate {
+            endpoint: "gw.custom.example:8080".into(),
+            scheme_endpoints: BTreeMap::new(),
+            username: "{username}-country-{country}".into(),
+            password: "{password}".into(),
+        },
+        sticky: None,
+        documented_ports: vec![80, 443],
+        docs_url: None,
+    };
+    assert!(custom.picks_country_for(&proxy("gw.custom.example:8080:alice:pw")));
+    assert!(!custom.picks_country_for(&proxy("gw.custom.example:8080:alice-country-se:pw")));
+
+    let mut bad = custom.clone();
+    bad.id = "  ".into();
+    assert_eq!(bad.validate(), Err(TemplateError::EmptyId));
+
+    let mut bad = custom.clone();
+    bad.name = String::new();
+    assert_eq!(bad.validate(), Err(TemplateError::EmptyName));
+
+    let mut bad = custom.clone();
+    bad.documented_ports = vec![0];
+    assert_eq!(bad.validate(), Err(TemplateError::BadDocumentedPort));
+
+    let mut ipv6_same = custom.clone();
+    ipv6_same.rotating.endpoint = "[::1]:8080".into();
+    ipv6_same.sticky = Some(EndpointTemplate {
+        endpoint: "[0:0::1]:8080".into(),
+        scheme_endpoints: BTreeMap::new(),
+        username: "{username}-country-{country}".into(),
+        password: "{password}".into(),
+    });
+    assert_eq!(ipv6_same.validate(), Err(TemplateError::NoSessionInSticky));
+
+    let se = "SE".parse().unwrap();
+    let dup_countries = AccountSpec {
+        template: custom.clone(),
+        scheme: Scheme::Http,
+        username: "alice".into(),
+        port: None,
+        countries: vec![se, se],
+        session: SessionMode::Rotating,
+    };
+    assert_eq!(
+        dup_countries.validate(),
+        Err(TemplateError::DuplicateCountry)
+    );
+
+    let empty_user = AccountSpec {
+        username: String::new(),
+        countries: vec![se],
+        ..dup_countries.clone()
+    };
+    assert_eq!(empty_user.validate(), Err(TemplateError::UsernameMissing));
+
+    let ctrl_user = AccountSpec {
+        username: "alice\n".into(),
+        countries: vec![se],
+        ..dup_countries
+    };
+    assert_eq!(ctrl_user.validate(), Err(TemplateError::ControlCharacter));
 }

@@ -83,6 +83,18 @@ pub enum TemplateError {
     StickyUnsupported,
     #[error("choose at least one country")]
     NoCountries,
+    #[error("the template needs an ID")]
+    EmptyId,
+    #[error("the template needs a name")]
+    EmptyName,
+    #[error("documented ports must be between 1 and 65535")]
+    BadDocumentedPort,
+    #[error("a template or login may not contain control characters")]
+    ControlCharacter,
+    #[error("the template needs a username")]
+    UsernameMissing,
+    #[error("each country may appear only once")]
+    DuplicateCountry,
 }
 
 /// The value of `{session}`: eight decimal digits. Webshare wants digits, and IPRoyal wants exactly
@@ -224,23 +236,32 @@ pub(crate) fn leaves_country_open(
     password: Option<&Secret>,
 ) -> bool {
     ProviderLine::read(scheme, host, port, username).is_none()
-        && PRESETS.iter().any(|preset| {
-            preset.has_host(host)
-                && !preset.forms().any(|form| {
-                    asks_for_country(&form.username, username.unwrap_or_default())
-                        || match password {
-                            Some(password) => asks_for_country(&form.password, password.expose()),
-                            None => {
-                                uses(&form.password, Placeholder::Country)
-                                    || uses(&form.password, Placeholder::CountryUpper)
-                            }
-                        }
-                })
-        })
+        && PRESETS
+            .iter()
+            .any(|preset| preset.leaves_country_open_for(host, username, password))
+}
+
+fn has_control(text: &str) -> bool {
+    text.contains(|c: char| c.is_ascii_control())
 }
 
 impl ProviderTemplate {
     pub fn validate(&self) -> Result<(), TemplateError> {
+        if self.id.trim().is_empty() {
+            return Err(TemplateError::EmptyId);
+        }
+        if self.name.trim().is_empty() {
+            return Err(TemplateError::EmptyName);
+        }
+        if has_control(&self.id)
+            || has_control(&self.name)
+            || self.docs_url.as_deref().is_some_and(has_control)
+        {
+            return Err(TemplateError::ControlCharacter);
+        }
+        if self.documented_ports.contains(&0) {
+            return Err(TemplateError::BadDocumentedPort);
+        }
         if self.schemes.is_empty() {
             return Err(TemplateError::NoScheme);
         }
@@ -251,13 +272,27 @@ impl ProviderTemplate {
         if let Some(sticky) = &self.sticky {
             self.check(sticky)?;
             // Some providers sell sticky exits as separate ports, which need no token. Check every
-            // listed scheme so one scheme cannot silently reuse the rotating endpoint.
+            // listed scheme so one scheme cannot silently reuse the rotating endpoint, comparing
+            // canonicalized endpoints (e.g. IPv6 forms) rather than raw strings.
             let is_told_apart = self.schemes.iter().all(|scheme| {
                 let endpoint = sticky.endpoint_for(*scheme);
                 let has_session = [endpoint, &sticky.username, &sticky.password]
                     .into_iter()
                     .any(|text| uses(text, Placeholder::Session));
-                has_session || endpoint != self.rotating.endpoint_for(*scheme)
+                if has_session {
+                    return true;
+                }
+                let rotating_endpoint = self.rotating.endpoint_for(*scheme);
+                [1u16, 2u16].into_iter().any(|port| {
+                    let values = Values {
+                        username: "user",
+                        password: "password",
+                        country: CountryCode::from_str("SE").expect("Sweden is a country"),
+                        session: "00000000",
+                        port: Some(port),
+                    };
+                    values.expand_endpoint(endpoint) != values.expand_endpoint(rotating_endpoint)
+                })
             });
             if !is_told_apart {
                 return Err(TemplateError::NoSessionInSticky);
@@ -291,25 +326,45 @@ impl ProviderTemplate {
     /// Whether `host` is the gateway of this provider. An endpoint with a placeholder in its host
     /// never is, because such a host already names the country.
     pub fn has_host(&self, host: &str) -> bool {
+        let canonical = host
+            .parse::<std::net::Ipv6Addr>()
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|_| host.to_owned());
         self.forms()
             .flat_map(EndpointTemplate::endpoints)
             .filter_map(|endpoint| split_host(endpoint).ok())
-            .any(|(gateway, _)| gateway.eq_ignore_ascii_case(host))
+            .any(|(gateway, _)| gateway.eq_ignore_ascii_case(&canonical))
+    }
+
+    fn leaves_country_open_for(
+        &self,
+        host: &str,
+        username: Option<&str>,
+        password: Option<&Secret>,
+    ) -> bool {
+        self.has_host(host)
+            && !self.forms().any(|form| {
+                asks_for_country(&form.username, username.unwrap_or_default())
+                    || match password {
+                        Some(password) => asks_for_country(&form.password, password.expose()),
+                        None => {
+                            uses(&form.password, Placeholder::Country)
+                                || uses(&form.password, Placeholder::CountryUpper)
+                        }
+                    }
+            })
     }
 
     /// Whether this provider will pick the country for `proxy`, because it is the provider's gateway,
     /// and neither the login nor Ekorre can ask for one there.
     pub fn picks_country_for(&self, proxy: &UpstreamProxy) -> bool {
         let login = proxy.credentials.as_ref();
+        let username = login.map(|login| login.username.as_str());
         let no_password = Secret::new("");
-        self.has_host(&proxy.host)
-            && leaves_country_open(
-                proxy.scheme,
-                &proxy.host,
-                proxy.port,
-                login.map(|login| login.username.as_str()),
-                Some(login.map_or(&no_password, |login| &login.password)),
-            )
+        let password = login.map_or(&no_password, |login| &login.password);
+        let handled_by_line = ProviderLine::read(proxy.scheme, &proxy.host, proxy.port, username)
+            .is_some_and(|line| *line.template == *self);
+        !handled_by_line && self.leaves_country_open_for(&proxy.host, username, Some(password))
     }
 
     /// The account's own username in one that was made for the gateway: "alice" in
@@ -347,6 +402,9 @@ impl ProviderTemplate {
             return Err(TemplateError::SchemeEndpointNotOffered(*scheme));
         }
         for text in form.texts() {
+            if has_control(text) {
+                return Err(TemplateError::ControlCharacter);
+            }
             segments(text)?;
         }
         // One scheme at a time. An endpoint without the country would send that scheme's traffic
@@ -402,8 +460,29 @@ impl AccountSpec {
         if !self.template.schemes.contains(&self.scheme) {
             return Err(TemplateError::SchemeNotOffered);
         }
+        if has_control(&self.username) {
+            return Err(TemplateError::ControlCharacter);
+        }
         if self.countries.is_empty() {
             return Err(TemplateError::NoCountries);
+        }
+        let mut seen = Vec::with_capacity(self.countries.len());
+        for &country in &self.countries {
+            if seen.contains(&country) {
+                return Err(TemplateError::DuplicateCountry);
+            }
+            seen.push(country);
+        }
+        let form = match self.session {
+            SessionMode::Rotating => &self.template.rotating,
+            SessionMode::Sticky => self
+                .template
+                .sticky
+                .as_ref()
+                .ok_or(TemplateError::StickyUnsupported)?,
+        };
+        if self.username.is_empty() && form.uses(Placeholder::Username) {
+            return Err(TemplateError::UsernameMissing);
         }
         // The password cannot make a difference here, except in an endpoint that uses it.
         let session = SessionToken("00000000".to_owned());
@@ -534,6 +613,29 @@ fn first_word(text: &str) -> &str {
     &text[..end.unwrap_or(text.len())]
 }
 
+/// Whether `text` starts with the literal + placeholder sequence in `chain`.
+fn matches_addition_chain(chain: &[(&str, Option<Placeholder>)], text: &str) -> bool {
+    let Some(&(label, follows)) = chain.first() else {
+        return true;
+    };
+    let Some(value) = text.strip_prefix(label) else {
+        return false;
+    };
+    if label.contains(|c: char| c.is_ascii_alphabetic()) {
+        return true;
+    }
+    let word = first_word(value);
+    let ok = match follows {
+        Some(Placeholder::Country | Placeholder::CountryUpper) => {
+            word.parse::<CountryCode>().is_ok()
+        }
+        Some(Placeholder::Session) => word.parse::<SessionToken>().is_ok(),
+        None => label.is_empty() && value.is_empty(),
+        _ => false,
+    };
+    ok && matches_addition_chain(&chain[1..], &value[word.len()..])
+}
+
 /// Takes away what `template` writes before the account's `own` text, and everything from the first
 /// thing that it writes after it.
 fn without_additions<'a>(template: &str, own: Placeholder, text: &'a str) -> &'a str {
@@ -545,24 +647,18 @@ fn without_additions<'a>(template: &str, own: Placeholder, text: &'a str) -> &'a
         return text;
     };
     let text = text.strip_prefix(additions[own].0).unwrap_or(text);
-    let end = additions[own + 1..]
+    let trailing = &additions[own + 1..];
+    let end = trailing
         .iter()
-        .filter_map(|(label, follows)| {
+        .enumerate()
+        .filter_map(|(idx, (label, _))| {
             let mut places = text.match_indices(label).map(|(at, _)| at);
             if label.contains(|c: char| c.is_ascii_alphabetic()) {
                 return places.next();
             }
-            // A bare "-" is in many names, so there only the value can tell.
-            places.find(|at| {
-                let value = &text[at + label.len()..];
-                match follows {
-                    Some(Placeholder::Country | Placeholder::CountryUpper) => {
-                        starts_with_country(value)
-                    }
-                    Some(Placeholder::Session) => first_word(value).parse::<SessionToken>().is_ok(),
-                    _ => false,
-                }
-            })
+            // A bare "-" appears in ordinary usernames (e.g. "alice-de"), so verify the value and
+            // the trailing template suffix that follows it.
+            places.find(|&at| matches_addition_chain(&trailing[idx..], &text[at..]))
         })
         .min();
     &text[..end.unwrap_or(text.len())]
@@ -671,20 +767,14 @@ impl crate::ProxySource {
                 )
             }
         };
-        // Match the complete stored template. A custom gateway may use a preset's ID.
-        let limits = PRESETS
-            .iter()
-            .find(|preset| **preset == spec.template)
-            .and_then(|preset| match preset.id.as_str() {
-                "decodo-residential" => Some([1, 1440]),
-                "oxylabs-residential" => Some([10, 1440]),
-                "iproyal-residential" => Some([1, 10080]),
-                _ => None,
-            });
+        // Match the complete stored template, allowing an already-customized session duration.
+        // A custom gateway may reuse a preset's ID, so every other field must still match.
+        let session_info = preset_session_info(&spec.template);
+        let limits = session_info.map(|(limits, _)| limits);
         let mode = spec.session;
-        let minutes = limits
+        let minutes = session_info
             .filter(|_| mode == SessionMode::Sticky)
-            .map(|[_, max]| duration.unwrap_or(max));
+            .map(|(_, current)| duration.unwrap_or(current));
         Some((
             spec,
             IpSession {
@@ -709,9 +799,18 @@ impl crate::ProxySource {
                 let form = spec.template.sticky.as_mut()?;
                 match spec.template.id.as_str() {
                     "iproyal-residential" => {
-                        form.password = format!("{}{n}m", form.password.strip_suffix("7d")?)
+                        let (prefix, _) = form.password.rsplit_once("_lifetime-")?;
+                        form.password = format!("{prefix}_lifetime-{n}m");
                     }
-                    _ => form.username = format!("{}{n}", form.username.strip_suffix("1440")?),
+                    "oxylabs-residential" => {
+                        let (prefix, _) = form.username.rsplit_once("-sesstime-")?;
+                        form.username = format!("{prefix}-sesstime-{n}");
+                    }
+                    "decodo-residential" => {
+                        let (prefix, _) = form.username.rsplit_once("-sessionduration-")?;
+                        form.username = format!("{prefix}-sessionduration-{n}");
+                    }
+                    _ => return None,
                 }
             }
             _ => return None,
@@ -721,4 +820,56 @@ impl crate::ProxySource {
             spec,
         }))
     }
+}
+
+/// Returns `(limits, current_minutes)` when `template` matches a built-in duration-limited preset,
+/// even if an earlier [`ProxySource::with_session`] call already replaced the default duration.
+fn preset_session_info(template: &ProviderTemplate) -> Option<([u16; 2], u16)> {
+    let preset = PRESETS.iter().find(|preset| preset.id == template.id)?;
+    let (limits, default_suffix, current) = match preset.id.as_str() {
+        "decodo-residential" => {
+            let sticky = template.sticky.as_ref()?;
+            let (_, value) = sticky.username.rsplit_once("-sessionduration-")?;
+            let current: u16 = value.parse().ok()?;
+            ([1, 1440], "1440", current)
+        }
+        "oxylabs-residential" => {
+            let sticky = template.sticky.as_ref()?;
+            let (_, value) = sticky.username.rsplit_once("-sesstime-")?;
+            let current: u16 = value.parse().ok()?;
+            ([10, 1440], "1440", current)
+        }
+        "iproyal-residential" => {
+            let sticky = template.sticky.as_ref()?;
+            let (_, value) = sticky.password.rsplit_once("_lifetime-")?;
+            let current: u16 = if value == "7d" {
+                10080
+            } else {
+                value.strip_suffix('m')?.parse().ok()?
+            };
+            ([1, 10080], "7d", current)
+        }
+        _ => return None,
+    };
+    if !(limits[0]..=limits[1]).contains(&current) {
+        return None;
+    }
+    let mut normalized = template.clone();
+    let sticky = normalized.sticky.as_mut()?;
+    match preset.id.as_str() {
+        "iproyal-residential" => {
+            let (prefix, _) = sticky.password.rsplit_once("_lifetime-")?;
+            sticky.password = format!("{prefix}_lifetime-{default_suffix}");
+        }
+        "oxylabs-residential" => {
+            let (prefix, _) = sticky.username.rsplit_once("-sesstime-")?;
+            sticky.username = format!("{prefix}-sesstime-{default_suffix}");
+        }
+        "decodo-residential" => {
+            let (prefix, _) = sticky.username.rsplit_once("-sessionduration-")?;
+            sticky.username = format!("{prefix}-sessionduration-{default_suffix}");
+        }
+        _ => return None,
+    }
+    (normalized == *preset).then_some((limits, current))
 }

@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    io::{self, BufReader, Write},
+    io::{self, BufReader, Cursor, Read, Write},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -57,10 +57,9 @@ pub enum ClientError {
 
 const HELLO_ID: u64 = 1;
 
-/// Runs before the reader thread starts, so nothing here has to wait its turn. The daemon says
-/// nothing more until the next request, so the buffer can go.
-/// Returns the version of the daemon.
-fn say_hello(mut stream: &Stream) -> Result<String, ClientError> {
+/// Runs before the reader thread starts, so nothing here has to wait its turn. Any bytes buffered
+/// past the welcome line are returned so the reader thread does not lose pipelined messages.
+fn say_hello(mut stream: &Stream) -> Result<(String, Vec<u8>), ClientError> {
     let hello = encode_line(&ClientMessage {
         id: HELLO_ID,
         request: Request::Hello {
@@ -71,12 +70,19 @@ fn say_hello(mut stream: &Stream) -> Result<String, ClientError> {
     // The daemon answers an unauthorized user with `forbidden` and hangs up. If it closes before
     // this write finishes, the reply is still there to read.
     let _ = stream.write_all(&hello);
-    match read_line(&mut BufReader::new(stream)) {
-        Ok(Some(ServerMessage::Response { outcome, .. })) => match outcome {
-            Outcome::Ok(Response::Welcome { daemon_version, .. }) => Ok(daemon_version),
-            Outcome::Ok(_) => Err(ClientError::UnexpectedReply),
-            Outcome::Error(error) => Err(ClientError::Refused(error)),
+    let mut reader = BufReader::new(stream);
+    match read_line(&mut reader) {
+        Ok(Some(ServerMessage::Response { id, outcome })) => match outcome {
+            Outcome::Ok(Response::Welcome {
+                protocol,
+                daemon_version,
+            }) if id == HELLO_ID && protocol == PROTOCOL_VERSION => {
+                Ok((daemon_version, reader.buffer().to_vec()))
+            }
+            Outcome::Error(error) if id == HELLO_ID || id == 0 => Err(ClientError::Refused(error)),
+            _ => Err(ClientError::UnexpectedReply),
         },
+        Ok(Some(ServerMessage::Event { .. })) => Err(ClientError::UnexpectedReply),
         _ => Err(ClientError::Disconnected),
     }
 }
@@ -98,7 +104,7 @@ impl Client {
             .to_fs_name::<GenericFilePath>()
             .and_then(Stream::connect)
             .map_err(ClientError::Unreachable)?;
-        let daemon_version = say_hello(&stream)?;
+        let (daemon_version, leftover) = say_hello(&stream)?;
         let connection = Arc::new(Connection {
             stream,
             last_id: Mutex::new(HELLO_ID),
@@ -110,7 +116,7 @@ impl Client {
         thread::Builder::new()
             .name("ekorre-ipc".to_owned())
             .spawn(move || {
-                reader.read(&event_sender);
+                reader.read(leftover, &event_sender);
                 // Every caller that still waits sees its sender go away.
                 lock(&reader.waiting).take();
             })
@@ -304,8 +310,8 @@ impl Connection {
     }
 
     /// Hands out messages until the connection ends, breaks the protocol, or loses its client.
-    fn read(&self, events: &mpsc::Sender<Event>) {
-        let mut reader = BufReader::new(&self.stream);
+    fn read(&self, leftover: Vec<u8>, events: &mpsc::Sender<Event>) {
+        let mut reader = BufReader::new(Cursor::new(leftover).chain(&self.stream));
         while let Ok::<_, FrameError>(Some(message)) = read_line(&mut reader) {
             if self.client_dropped.load(Ordering::Acquire) {
                 return;

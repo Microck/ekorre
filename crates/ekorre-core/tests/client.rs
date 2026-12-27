@@ -339,3 +339,50 @@ fn a_peer_that_speaks_another_protocol_is_disconnected() {
     ));
     daemon.join().unwrap();
 }
+
+#[test]
+fn welcome_rejects_protocol_or_id_mismatch() {
+    for (reply_id, protocol) in [(999, PROTOCOL_VERSION), (1, PROTOCOL_VERSION + 1)] {
+        let (address, daemon, _folder) = daemon(move |mut peer| {
+            let _hello = peer.receive().unwrap();
+            peer.reply(
+                reply_id,
+                Response::Welcome {
+                    protocol,
+                    daemon_version: "0.4.0".into(),
+                },
+            );
+        });
+        assert!(matches!(
+            Client::connect(&address),
+            Err(ClientError::UnexpectedReply)
+        ));
+        daemon.join().unwrap();
+    }
+}
+
+#[test]
+fn events_pipelined_with_welcome_are_not_dropped() {
+    let (address, daemon, _folder) = daemon(|mut peer| {
+        let hello = peer.receive().unwrap();
+        let welcome = ipc::encode_line(&ServerMessage::Response {
+            id: hello.id,
+            outcome: Outcome::Ok(Response::Welcome {
+                protocol: PROTOCOL_VERSION,
+                daemon_version: "0.4.0".into(),
+            }),
+        })
+        .unwrap();
+        let event = ipc::encode_line(&ServerMessage::Event {
+            event: Event::PortRefused { port: 25 },
+        })
+        .unwrap();
+        let mut combined = welcome;
+        combined.extend_from_slice(&event);
+        peer.0.get_mut().write_all(&combined).unwrap();
+    });
+    let (_client, events) = Client::connect(&address).unwrap();
+    daemon.join().unwrap();
+    let received: Vec<Event> = events.collect();
+    assert_eq!(received, [Event::PortRefused { port: 25 }]);
+}

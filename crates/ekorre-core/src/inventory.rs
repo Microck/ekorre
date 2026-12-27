@@ -53,6 +53,10 @@ impl SourceView {
 
     fn endpoint(&self) -> Option<(&str, u16)> {
         let (host, port) = self.label.rsplit_once(':').filter(|_| !self.is_account)?;
+        let host = host
+            .strip_prefix('[')
+            .and_then(|inner| inner.strip_suffix(']'))
+            .unwrap_or(host);
         Some((host, port.parse().ok()?))
     }
 
@@ -171,8 +175,12 @@ pub fn group_by_country<'a>(
         if countries.is_empty() {
             add(None, false);
         }
+        let mut seen = Vec::with_capacity(countries.len());
         for country in countries {
-            add(Some(country), source.is_disputed(country, probe));
+            if !seen.contains(&country) {
+                seen.push(country);
+                add(Some(country), source.is_disputed(country, probe));
+            }
         }
     }
     if !flexible.is_empty() {
