@@ -370,6 +370,12 @@ struct OldValue {
 }
 
 async fn replace_proxy(saved: &Path, user: &SessionUser, proxy: SocketAddr) -> io::Result<()> {
+    if !super::is_valid_windows_sid(&user.0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid Windows user SID",
+        ));
+    }
     let key = format!(
         r"HKU\{}\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
         user.0

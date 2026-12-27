@@ -784,3 +784,40 @@ async fn disconnecting_during_a_lookup_still_unpins_the_resolver() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_proxy_is_restored_even_when_access_json_is_empty() {
+    let folder = Arc::new(tempfile::tempdir().unwrap());
+    let state = folder.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    // No access.json at all; undo_last_run must still attempt and retry desktop proxy restore.
+    let platform = TestPlatform::default();
+    platform.hide_desktop(true);
+    let daemon = Daemon::start_in(folder, platform).await;
+    assert_eq!(desktop_changes(&daemon.platform), []);
+
+    daemon.platform.hide_desktop(false);
+    within(async {
+        while desktop_changes(&daemon.platform).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert_eq!(desktop_changes(&daemon.platform), [None]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn system_proxy_mode_skips_socks5_udp_associate() {
+    let daemon = Daemon::start().await;
+    let mut session = daemon.connect();
+    let proxy = proxy(ProxyKind::Socks5, SWEDEN).await;
+    session.add(&proxy, "SE");
+    session.change_settings(|settings| settings.mode = Mode::SystemProxy);
+    connect(&session, "SE");
+    session.connected().await;
+    assert!(
+        !proxy.requests().iter().any(|r| r == "udp associate"),
+        "system proxy mode should not issue SOCKS5 UDP ASSOCIATE: {:?}",
+        proxy.requests()
+    );
+}

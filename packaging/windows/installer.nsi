@@ -109,6 +109,8 @@ Section "Ekorre"
   ${If} $IsUpdate == 0
     nsExec::Exec 'taskkill /f /im ekorre-ui.exe'
     Pop $0
+    nsExec::Exec 'taskkill /f /im ekorre-nmh.exe'
+    Pop $0
   ${EndIf}
   ; Unlike sc.exe, net.exe waits until the service has stopped and its files are free.
   nsExec::Exec 'net.exe stop Ekorre'
@@ -200,6 +202,8 @@ Section "Uninstall"
   SetShellVarContext all
   SetRegView 64
   nsExec::Exec 'taskkill /f /im ekorre-ui.exe'
+  Pop $0
+  nsExec::Exec 'taskkill /f /im ekorre-nmh.exe'
   Pop $0
   ; Always stop the service and clear WFP/Hyper-V/WinINET rules before deleting binaries.
   nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install-service.ps1" -Uninstall'

@@ -25,6 +25,35 @@ pub use macos::MacOs as System;
 #[cfg(windows)]
 pub use windows::Windows as System;
 
+/// Validates a canonical decimal Windows SID (`S-1-<authority>-<subauth>...`), enforcing
+/// 48-bit identifier authority, 1..=15 `u32` subauthorities, and no leading zeros or SDDL/registry
+/// injection characters.
+pub fn is_valid_windows_sid(sid: &str) -> bool {
+    let Some(rest) = sid.strip_prefix("S-1-") else {
+        return false;
+    };
+    let mut parts = rest.split('-');
+    let Some(authority) = parts.next() else {
+        return false;
+    };
+    let is_canonical_digits = |text: &str| {
+        !text.is_empty()
+            && text.bytes().all(|byte| byte.is_ascii_digit())
+            && !(text.len() > 1 && text.starts_with('0'))
+    };
+    if !is_canonical_digits(authority)
+        || authority.parse::<u64>().is_err_and(|_| true)
+        || authority.parse::<u64>().unwrap_or(u64::MAX) > 0xffff_ffff_ffff
+    {
+        return false;
+    }
+    let subauthorities: Vec<&str> = parts.collect();
+    (1..=15).contains(&subauthorities.len())
+        && subauthorities
+            .iter()
+            .all(|part| is_canonical_digits(part) && part.parse::<u32>().is_ok())
+}
+
 /// What the firewall lets out of the machine. Each value is a complete policy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FirewallPolicy {
@@ -166,4 +195,37 @@ pub trait PlatformNetwork: Send + Sync + 'static {
     fn system_resolvers(&self) -> Vec<IpAddr>;
 
     fn events(&self) -> broadcast::Receiver<PlatformEvent>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_windows_sid;
+
+    #[test]
+    fn windows_sid_validation_rejects_malformed_and_injection_inputs() {
+        for valid in [
+            "S-1-5-18",
+            "S-1-5-32-544",
+            "S-1-5-21-3623811015-3361044348-30300820-1013",
+            "S-1-0-0",
+        ] {
+            assert!(is_valid_windows_sid(valid), "{valid}");
+        }
+        for invalid in [
+            "",
+            "S-1-",
+            "S-1-5",
+            "S-1-5-",
+            "S-1----",
+            "S-1-05-18",
+            "S-1-5-018",
+            "S-1-5-18)(A;;GA;;;WD",
+            "S-1-5-18\\..",
+            "S-1-5-4294967296",
+            "S-1-281474976710656-1",
+            "S-1-5-1-2-3-4-5-6-7-8-9-10-11-12-13-14-15-16",
+        ] {
+            assert!(!is_valid_windows_sid(invalid), "{invalid}");
+        }
+    }
 }

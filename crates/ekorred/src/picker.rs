@@ -41,12 +41,19 @@ struct Held {
 }
 
 impl Picker {
-    /// The user asked for a country. A sticky session goes on when the country stays the same.
-    pub fn start(&mut self, country: CountryCode, sources: &[ProxySource]) {
+    /// The user asked for a country. A sticky session goes on when the country stays the same and
+    /// the held source still serves it.
+    pub fn start(
+        &mut self,
+        country: CountryCode,
+        sources: &[ProxySource],
+        probes: &HashMap<SourceId, ProbeReport>,
+    ) {
         let keeps = self.held.as_ref().is_some_and(|held| {
             held.country == country
                 && sources.iter().any(|source| {
                     source.id() == held.source
+                        && source.serves(country, probes.get(&held.source))
                         && (held.override_session.is_some() || is_sticky(source))
                 })
         });
@@ -97,10 +104,13 @@ impl Picker {
         if failover
             && self.held.as_ref().is_some_and(|held| {
                 self.tried.contains(&held.source)
-                    && held
-                        .override_session
-                        .as_ref()
-                        .is_some_and(|(_, options)| options.mode == SessionMode::Rotating)
+                    && match &held.override_session {
+                        Some((_, options)) => options.mode == SessionMode::Rotating,
+                        None => sources
+                            .iter()
+                            .find(|source| source.id() == held.source)
+                            .is_none_or(|source| !is_sticky(source)),
+                    }
             })
         {
             self.end();
@@ -376,11 +386,11 @@ mod tests {
         assert_eq!(bench.pick_id(), None, "no other proxy takes over");
         bench.picker.new_attempt();
         let sources = bench.sources.clone();
-        bench.picker.start(sweden(), &sources);
+        bench.picker.start(sweden(), &sources, &HashMap::new());
         assert_eq!(bench.pick("SE"), Some((account, token.clone())));
 
         let germany = "DE".parse().unwrap();
-        bench.picker.start(germany, &sources);
+        bench.picker.start(germany, &sources, &HashMap::new());
         assert_ne!(
             bench.pick("DE").unwrap().1,
             token,
@@ -400,8 +410,47 @@ mod tests {
         assert_eq!(bench.pick_id(), Some(first));
         // The user presses connect again, and the healthy one gets its turn.
         let sources = bench.sources.clone();
-        bench.picker.start(sweden(), &sources);
+        bench.picker.start(sweden(), &sources, &HashMap::new());
         bench.picker.new_attempt();
         assert_ne!(bench.pick_id(), Some(first));
+    }
+
+    #[test]
+    fn enabling_failover_releases_a_failed_non_sticky_held_source() {
+        let mut bench = Bench::new(vec![proxy("SE"), proxy("SE")], false);
+        let first = bench.pick_id().unwrap();
+        bench.picker.failed(first, sweden());
+        // Enabling failover mid-connection must rotate to the second proxy instead of wedging.
+        bench.failover = true;
+        let second = bench.pick_id();
+        assert!(second.is_some());
+        assert_ne!(second, Some(first));
+    }
+
+    #[test]
+    fn start_clears_override_session_when_source_no_longer_serves_country() {
+        let mut bench = Bench::new(vec![proxy("SE")], true);
+        let se = bench.sources[0].clone();
+        bench.picker.change_session(
+            se.clone(),
+            sweden(),
+            ekorre_core::IpSession {
+                mode: SessionMode::Sticky,
+                minutes: Some(10),
+                limits: None,
+            },
+        );
+        assert!(bench.picker.session(se.id()).is_some());
+        // Reassign the source to Germany; starting SE must drop the stale override_session.
+        let moved = ProxySource::Static(StaticProxy {
+            id: se.id(),
+            scheme: Scheme::Http,
+            host: "192.0.2.1".into(),
+            port: 8080,
+            username: None,
+            country: Some("DE".parse().unwrap()),
+        });
+        bench.picker.start(sweden(), &[moved], &HashMap::new());
+        assert!(bench.picker.session(se.id()).is_none());
     }
 }

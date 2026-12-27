@@ -139,7 +139,7 @@ impl Store {
                 found: list.len(),
             }));
         }
-        let known = self.static_proxies()?;
+        let mut known = self.static_proxies()?;
         let mut rows = Vec::new();
         let (mut config, mut secrets) = (self.config.clone(), Secrets::new());
         for parsed in list {
@@ -149,6 +149,7 @@ impl Store {
                     let reason = ImportError::Duplicate;
                     row.outcome = ImportOutcome::Invalid { reason };
                 } else {
+                    known.insert(proxy.clone());
                     let id = SourceId::random();
                     let (username, password) = proxy
                         .credentials
@@ -249,7 +250,17 @@ impl Store {
         self.save(config, Secrets::new())
     }
 
-    pub fn record_probe(&mut self, report: ProbeReport) {
+    pub fn record_probe(&mut self, mut report: ProbeReport) {
+        if self.source(report.source).is_none() {
+            return;
+        }
+        // A transient exit-check failure must not wipe a previously observed exit country.
+        if report.exit.is_none()
+            && let Some(previous) = self.probes.get(&report.source)
+            && previous.country == report.country
+        {
+            report.exit = previous.exit.clone();
+        }
         self.probes.insert(report.source, report);
         self.save_probes();
     }
@@ -274,34 +285,102 @@ impl Store {
         })
     }
 
-    /// Replaces the whole configuration. Sources that stay keep their passwords, unless the document
-    /// has new ones.
+    /// Replaces the whole configuration. When `document.secrets` is `None`, surviving sources keep
+    /// their stored passwords; when `Some(secrets)`, omitted sources have their stored secrets
+    /// removed. Stale probe reports are cleared for removed sources and sources whose endpoint or
+    /// credentials changed.
     pub fn replace(&mut self, document: ConfigExport) -> Result<(), IpcError> {
         document.validate().map_err(invalid_config)?;
-        let mut removed: Vec<SourceId> = self.sources().iter().map(ProxySource::id).collect();
-        self.save(document.config, document.secrets.unwrap_or_default())?;
-        removed.retain(|id| self.source(*id).is_none());
-        self.forget(&removed);
+        let previous: HashMap<SourceId, ProxySource> = self
+            .sources()
+            .iter()
+            .map(|source| (source.id(), source.clone()))
+            .collect();
+        let explicit_secrets: Option<HashSet<SourceId>> = document
+            .secrets
+            .as_ref()
+            .map(|map| map.keys().copied().collect());
+        let new_secrets = document.secrets.unwrap_or_default();
+        self.save(document.config, new_secrets)?;
+
+        let mut stale_secrets = Vec::new();
+        let mut stale_probes = Vec::new();
+        for (id, old) in &previous {
+            match self.source(*id) {
+                None => {
+                    stale_secrets.push(*id);
+                    stale_probes.push(*id);
+                }
+                Some(current) => {
+                    if let Some(explicit) = &explicit_secrets
+                        && !explicit.contains(id)
+                    {
+                        stale_secrets.push(*id);
+                        stale_probes.push(*id);
+                    } else if endpoint_changed(old, current) {
+                        stale_probes.push(*id);
+                    }
+                }
+            }
+        }
+        if !stale_secrets.is_empty()
+            && let Err(error) = self.secrets.delete(&stale_secrets)
+        {
+            warn!(kind = %error.kind(), "could not delete a password");
+        }
+        if !stale_probes.is_empty() {
+            self.probes
+                .retain(|source, _| !stale_probes.contains(source));
+            self.save_probes();
+        }
         Ok(())
     }
 
-    /// Refuses what clients could not read again. Saves the passwords first, because a password
-    /// without a proxy is harmless, and a proxy without its password is not.
+    /// Refuses what clients could not read again. Saves the passwords first, and rolls them back
+    /// if writing `config.json` fails so the secret store and configuration stay consistent.
     fn save(&mut self, config: Config, secrets: Secrets) -> Result<(), IpcError> {
         let store_failed = |error: io::Error| IpcError {
             code: ErrorCode::SecretStoreFailed,
             message: format!("The password could not be saved: {}.", error.kind()),
         };
         config.check_size().map_err(invalid_config)?;
+        let mut restore = Secrets::new();
+        let mut inserted = Vec::new();
         if !secrets.is_empty() {
+            for &id in secrets.keys() {
+                match self.secrets.get(id).map_err(store_failed)? {
+                    Some(previous) => {
+                        restore.insert(id, previous);
+                    }
+                    None => inserted.push(id),
+                }
+            }
             self.secrets.put(secrets).map_err(store_failed)?;
         }
-        self.state_dir.save_config(&config).map_err(|error| {
+        if let Err(error) = self.state_dir.save_config(&config) {
+            if !restore.is_empty() {
+                let _ = self.secrets.put(restore);
+            }
+            if !inserted.is_empty() {
+                let _ = self.secrets.delete(&inserted);
+            }
             let kind = error.kind();
-            internal(&format!("The configuration could not be saved: {kind}."))
-        })?;
+            return Err(internal(&format!(
+                "The configuration could not be saved: {kind}."
+            )));
+        }
         self.config = config;
         Ok(())
+    }
+}
+
+fn endpoint_changed(old: &ProxySource, current: &ProxySource) -> bool {
+    match (old, current) {
+        (ProxySource::Static(a), ProxySource::Static(b)) => {
+            a.scheme != b.scheme || a.host != b.host || a.port != b.port || a.username != b.username
+        }
+        (ProxySource::Account(a), ProxySource::Account(b)) => a.spec != b.spec,
+        _ => true,
     }
 }
 

@@ -154,14 +154,10 @@ fn user_id(name: &str) -> Result<UserId, Box<dyn Error>> {
 
 #[cfg(windows)]
 fn user_id(sid: &str) -> Result<UserId, Box<dyn Error>> {
-    let is_sid = sid.starts_with("S-1-")
-        && sid[4..]
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b'-');
-    if is_sid {
+    if ekorre_net::is_valid_windows_sid(sid) {
         Ok(sid.to_owned())
     } else {
-        Err("enter a Windows user SID starting with S-1-".into())
+        Err("enter a valid Windows user SID (e.g. S-1-5-21-...)".into())
     }
 }
 
@@ -178,13 +174,20 @@ async fn reset_network(options: &Options) -> Result<(), Box<dyn Error>> {
     // The firewall goes last. A step that fails must not keep the others from running.
     note("tunnel", platform.close_tunnel().await);
     note("routes", platform.pin_upstreams(&[]).await);
-    if let Some(user) = state_dir.access().users.into_iter().next() {
-        let user = SessionUser(user);
-        note(
-            "desktop proxy",
-            platform.set_system_proxy(&user, None).await,
-        );
-    }
+    // Platform proxy restore reads `system-proxy.json` directly, so always attempt it even when
+    // `access.json` has been cleared.
+    let user = SessionUser(
+        state_dir
+            .access()
+            .users
+            .into_iter()
+            .next()
+            .unwrap_or_default(),
+    );
+    note(
+        "desktop proxy",
+        platform.set_system_proxy(&user, None).await,
+    );
     state_dir.save_connection(None)?;
     note("boot block", platform.set_boot_block(false, false).await);
     note(

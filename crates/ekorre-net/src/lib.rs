@@ -34,7 +34,7 @@ pub use loopback::{Access, LoopbackServer};
 pub use meter::Meter;
 pub use platform::{
     FirewallPolicy, PlatformError, PlatformEvent, PlatformNetwork, SessionUser, System,
-    TunnelDevice, UserId,
+    TunnelDevice, UserId, is_valid_windows_sid,
 };
 pub use private_file::write_private_file;
 pub use probe::ProbeRequest;

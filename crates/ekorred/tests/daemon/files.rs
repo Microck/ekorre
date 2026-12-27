@@ -135,11 +135,22 @@ async fn a_new_configuration_takes_the_old_passwords_with_it() {
         panic!("no configuration");
     };
     document.config.sources.retain(|source| source.id() == kept);
+    let mut edited = document.clone();
     session.ask(Request::ImportConfig { document });
     assert_eq!(session.sources(), [kept]);
     // The file names no passwords, so a proxy that stays keeps the one it has.
     assert_eq!(read(&secrets), format!(r#"{{"{}":"s3cret-pw"}}"#, kept.0));
     assert!(!read(&probes).contains(&dropped.0.to_string()));
+
+    // Replacing with an explicit Some(empty) secrets map deletes secrets omitted from the map,
+    // and changing a source's endpoint clears its stale probe report.
+    if let ekorre_core::ProxySource::Static(static_proxy) = &mut edited.config.sources[0] {
+        static_proxy.port += 1;
+    }
+    edited.secrets = Some(Default::default());
+    session.ask(Request::ImportConfig { document: edited });
+    assert_eq!(read(&secrets), "{}");
+    assert!(!read(&probes).contains(&kept.0.to_string()));
 
     session.ask(Request::ImportConfig {
         document: ConfigExport {
@@ -148,6 +159,28 @@ async fn a_new_configuration_takes_the_old_passwords_with_it() {
         },
     });
     assert_eq!(read(&secrets), "{}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_import_deduplicates_repeated_lines_within_one_request() {
+    let daemon = Daemon::start().await;
+    let session = daemon.connect();
+    let Response::ImportReport { rows } = session.ask(Request::Import {
+        text: Secret::new("192.0.2.1:8080:alice:pw\n192.0.2.1:8080:alice:pw\n"),
+        default_scheme: Scheme::Http,
+        country: Some(code("SE")),
+        dry_run: false,
+    }) else {
+        panic!("expected ImportReport");
+    };
+    assert!(matches!(rows[0].outcome, ImportOutcome::Parsed { .. }));
+    assert!(matches!(
+        rows[1].outcome,
+        ImportOutcome::Invalid {
+            reason: ekorre_core::ImportError::Duplicate
+        }
+    ));
+    assert_eq!(session.sources().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

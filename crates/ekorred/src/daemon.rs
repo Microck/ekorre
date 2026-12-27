@@ -207,7 +207,7 @@ impl Daemon {
         self.set_boot_block(store.settings());
         match country {
             Some(country) => {
-                self.picker.start(country, store.sources());
+                self.picker.start(country, store.sources(), store.probes());
                 self.step(Input::Connect { country });
             }
             // Nothing asks for the old rules any more.
@@ -377,7 +377,7 @@ impl Daemon {
                 self.picker.new_attempt();
                 self.refused_ports.clear();
             }
-            Effect::PrepareUpstream { attempt, country } => self.prepare(attempt, country),
+            Effect::PrepareUpstream { attempt, country } => self.prepare(attempt, country, mode),
             Effect::OpenTunnel { attempt, mode } => {
                 let allow_udp = self
                     .current
@@ -410,7 +410,7 @@ impl Daemon {
     }
 
     /// Chooses a proxy, looks up its address and asks for a way to it.
-    fn prepare(&mut self, attempt: u64, country: CountryCode) {
+    fn prepare(&mut self, attempt: u64, country: CountryCode, mode: Mode) {
         self.forget_connection();
         let Ok(store) = &self.store else { return };
         let failover = store.settings().failover;
@@ -446,6 +446,10 @@ impl Daemon {
         self.spawn(async move {
             let prepared = async {
                 let way = open_way(&connector, &network, &upstream).await?;
+                // System proxy mode carries HTTP/CONNECT only and never uses a SOCKS5 UDP relay.
+                if mode == Mode::SystemProxy {
+                    return Ok((way, false));
+                }
                 // The firewall lets UDP into the tunnel only when it can leave it.
                 match connector.associate_udp(&upstream).await {
                     Ok(_) => Ok((way, true)),

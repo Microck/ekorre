@@ -116,7 +116,7 @@ impl Daemon {
         if candidates.is_empty() {
             return Err(no_proxy(country));
         }
-        self.picker.start(country, store.sources());
+        self.picker.start(country, store.sources(), store.probes());
         self.user = Some(user);
         self.remember_connection(Some(country));
         if matches!(self.machine.state(), TunnelState::Disconnected { .. }) {
@@ -242,7 +242,7 @@ impl Daemon {
     /// Starts over with the same country, if the user is connected or wants to be.
     fn reconnect(&mut self) {
         if let (Ok(store), Some(country)) = (&self.store, self.machine.state().country()) {
-            self.picker.start(country, store.sources());
+            self.picker.start(country, store.sources(), store.probes());
             self.step(Input::Connect { country });
         }
     }
