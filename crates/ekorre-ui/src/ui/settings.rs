@@ -564,7 +564,12 @@ fn limits() -> Vec<&'static str> {
 }
 
 fn updates(s: &State) -> El {
-    let action = if s.newer_release().is_some() {
+    let action = if s.updates.installing.is_some() {
+        button("install-update", "Updating", Kind::Primary, false)
+    } else if s.newer_release().is_some() && s.can_install_update() {
+        button("install-update", "Update", Kind::Primary, true)
+            .on_press(|s: &mut State, _: &mut Tx| s.install_update())
+    } else if s.newer_release().is_some() {
         button("download-update", "Download", Kind::Secondary, true)
             .on_press(|s: &mut State, tx: &mut Tx| s.open_release(tx))
     } else {
@@ -576,8 +581,8 @@ fn updates(s: &State) -> El {
         "check-updates",
         "Check for updates",
         &[
-            "Asks GitHub once a day while connected, only through your proxy. You install updates \
-             yourself.",
+            "Asks GitHub once a day: through your proxy while connected, and directly while \
+             disconnected.",
         ],
         s.updates.is_automatic,
         true,

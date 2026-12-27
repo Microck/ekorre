@@ -30,8 +30,8 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
 };
 pub use services::{
-    dns_server, echo_server, echo_server_at, exit_service, release_service, udp_responder,
-    udp_responder_at,
+    dns_server, echo_server, echo_server_at, exit_service, release_service, release_with_files,
+    udp_responder, udp_responder_at,
 };
 
 #[allow(deprecated, reason = "ring is the only provider in this workspace")]

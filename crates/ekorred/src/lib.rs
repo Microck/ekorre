@@ -13,8 +13,10 @@ mod server;
 mod start;
 mod state_dir;
 mod store;
+mod updates;
 #[cfg(windows)]
 pub mod windows;
 
 pub use start::{Options, StartError, run};
 pub use state_dir::{Access, StateDir};
+pub use updates::{Installer, Ready, Updates};

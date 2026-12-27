@@ -294,6 +294,18 @@ impl Banner {
         }
     }
 
+    /// The service is on its way out or in, so it cannot be asked for anything.
+    pub fn updating() -> Self {
+        Self {
+            title: "Updating Ekorre".to_owned(),
+            main_enabled: false,
+            quick: None,
+            ..Self::unknown(vec![
+                "Ekorre opens again when the update is done. This takes about a minute.".to_owned(),
+            ])
+        }
+    }
+
     fn unknown(lines: Vec<String>) -> Self {
         Self {
             look: Look::Unknown,

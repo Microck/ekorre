@@ -55,6 +55,7 @@ impl Daemon {
                         Request::Hello { protocol } => Response::Welcome {
                             protocol: *protocol,
                             daemon_version: "0.1.0".into(),
+                            installs_updates: false,
                         }
                         .into(),
                         Request::Subscribe => Response::Done.into(),
@@ -342,6 +343,7 @@ fn watch_prints_one_line_for_each_change() {
                 Request::Hello { protocol } => Response::Welcome {
                     protocol,
                     daemon_version: "0.1.0".into(),
+                    installs_updates: false,
                 },
                 Request::Subscribe => Response::Done,
                 _ => status(connecting("SE")),

@@ -4,9 +4,11 @@
 #   macos     ekorre-<v>-macos-{arm64,x64}.{dmg,tar.gz}
 #   windows   ekorre-<v>-windows-{x64,arm64}-Setup.exe, ekorre-<v>-windows-{x64,arm64}-portable.zip
 #   browser   ekorre-extension-<v>-{chromium-unpacked,chromium-cws,firefox}.zip
-#   all       ekorre-<v>-source.tar.gz, SHA256SUMS.txt, SHA256SUMS.txt.minisig (when signed),
+#   all       ekorre-<v>-source.tar.gz, SHA256SUMS.txt, SHA256SUMS.txt.minisig,
 #             ekorre.rb (Homebrew cask), ekorre.json (Scoop manifest)
 #
+# Installed copies update themselves only to releases that the key in packaging/update.pub signed. So a
+# tag needs the secret MINISIGN_SECRET_KEY, its private half.
 # macOS signing and notarization run on v* tags when these repository secrets exist:
 # MACOS_CERTIFICATE (base64 Developer ID .p12), MACOS_CERTIFICATE_PASSWORD,
 # APPLE_API_KEY (App Store Connect .p8 contents), APPLE_API_KEY_ID, APPLE_API_ISSUER.
@@ -225,6 +227,34 @@ jobs:
             & "$folder\ekorre.exe" status
             if ($LASTEXITCODE -ne 0) { throw "the service does not answer after the $run" }
           }
+          # As the service does it: as SYSTEM, while the window is open.
+          $access = "$env:ProgramData\Ekorre\access.json"
+          $users = Get-Content -Raw $access
+          $window = Start-Process "$folder\ekorre-ui.exe" -PassThru
+          Start-Sleep 3
+          $action = New-ScheduledTaskAction -Execute $setup -Argument "/S /UPDATE /D=$folder"
+          Register-ScheduledTask update -Action $action -User SYSTEM -RunLevel Highest | Out-Null
+          $before = (Get-CimInstance Win32_Service -Filter "Name='Ekorre'").ProcessId
+          Start-ScheduledTask update
+          $deadline = (Get-Date).AddMinutes(2)
+          do {
+            Start-Sleep 1
+            $state = (Get-ScheduledTask update).State
+          } while ($state -eq 'Running' -and (Get-Date) -lt $deadline)
+          $code = (Get-ScheduledTaskInfo update).LastTaskResult
+          if ($state -eq 'Running' -or $code -ne 0) { throw "the update from the app ended with $state, $code" }
+          (Get-Service Ekorre).WaitForStatus('Running', '00:00:20')
+          $after = (Get-CimInstance Win32_Service -Filter "Name='Ekorre'").ProcessId
+          if ($after -eq $before) { throw 'the update did not replace the service' }
+          & "$folder\ekorre.exe" status
+          if ($LASTEXITCODE -ne 0) { throw 'the service does not answer after the update from the app' }
+          if ((Get-Content -Raw $access) -ne $users) { throw 'the update changed who may use Ekorre' }
+          # A window without a display can end by itself, but no installer may have killed it.
+          if ($window.HasExited -and $window.ExitCode -eq 1) { throw 'the update closed the window' }
+          if (-not (Test-Path "$folder\ekorre-ui.exe")) { throw 'the new window is missing' }
+          Stop-Process $window -Force -ErrorAction SilentlyContinue
+          Unregister-ScheduledTask update -Confirm:$false
+
           # With _?= the uninstaller runs in place, so that -Wait waits for it.
           $code = (Start-Process "$folder\Uninstall.exe" "/S _?=$folder" -Wait -PassThru).ExitCode
           if ($code -ne 0) { throw "uninstall ended with code $code" }
@@ -299,26 +329,21 @@ jobs:
             -e "s/@SHA256_MACOS_ARM64@/$(sum "ekorre-${VERSION}-macos-arm64.dmg")/" \
             -e "s/@SHA256_MACOS_X64@/$(sum "ekorre-${VERSION}-macos-x64.dmg")/" \
             packaging/homebrew/ekorre.rb.template > dist/ekorre.rb
-      - name: Sign checksums with minisign (when configured)
+      - name: Sign checksums for updates inside the app
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
         run: |
           if [[ -z "${MINISIGN_SECRET_KEY:-}" ]]; then
-            echo "MINISIGN_SECRET_KEY is not set; publishing without SHA256SUMS.txt.minisig."
-            exit 0
+            echo "::error::MINISIGN_SECRET_KEY is not set, and no installed copy would take this release."
+            exit 1
           fi
           sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
           key="${RUNNER_TEMP}/update.key"
           trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
-          if [[ -n "${MINISIGN_PASSWORD:-}" ]]; then
-            printf '%s\n' "$MINISIGN_PASSWORD" | minisign -S -s "$key" -m dist/SHA256SUMS.txt \
-              -t "ekorre-release:v${VERSION}" -x dist/SHA256SUMS.txt.minisig
-          else
-            minisign -S -s "$key" -m dist/SHA256SUMS.txt \
-              -t "ekorre-release:v${VERSION}" -x dist/SHA256SUMS.txt.minisig
-          fi
+          minisign -S -s "$key" -m dist/SHA256SUMS.txt \
+            -t "ekorre-release:v${VERSION}" -x dist/SHA256SUMS.txt.minisig
+          minisign -V -p packaging/update.pub -m dist/SHA256SUMS.txt -x dist/SHA256SUMS.txt.minisig
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    pin::Pin,
     str::FromStr,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -28,11 +29,14 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(2);
 const ADDRESS_LIMIT: Duration = Duration::from_secs(5);
 
 type Mark = dyn Fn(&Socket) -> io::Result<()> + Send + Sync;
+type Direct = dyn Fn(String, u16) -> DirectDial + Send + Sync;
+type DirectDial = Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send>>;
 
 /// The only code that opens an outbound socket. The platform marks each one, so that the firewall
-/// can tell it from the sockets of other programs.
+/// can tell it from the sockets of other programs. [`Dialer::direct`] is the one exception.
 pub struct Dialer {
     mark: Box<Mark>,
+    direct: Box<Direct>,
     resolvers: Box<dyn Fn() -> Vec<IpAddr> + Send + Sync>,
     /// The addresses that the daemon admitted through the firewall, by proxy name.
     resolved: Mutex<HashMap<String, Vec<IpAddr>>>,
@@ -41,8 +45,13 @@ pub struct Dialer {
 impl Dialer {
     pub fn new(platform: Arc<impl PlatformNetwork>) -> Self {
         let marker = Arc::clone(&platform);
+        let direct = Arc::clone(&platform);
         Self {
             mark: Box::new(move |socket| marker.mark(socket)),
+            direct: Box::new(move |host, port| {
+                let platform = Arc::clone(&direct);
+                Box::pin(async move { platform.dial_direct(&host, port).await })
+            }),
             resolvers: Box::new(move || platform.system_resolvers()),
             resolved: Mutex::default(),
         }
@@ -91,6 +100,11 @@ impl Dialer {
             }
         }
         Err(failure)
+    }
+
+    /// Connects without a proxy, as any other program does. Only for [`crate::Road::Direct`].
+    pub(crate) async fn direct(&self, host: &str, port: u16) -> io::Result<TcpStream> {
+        (self.direct)(host.to_owned(), port).await
     }
 
     /// A UDP socket that exchanges datagrams with `peer` only.

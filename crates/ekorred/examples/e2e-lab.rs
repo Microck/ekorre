@@ -57,6 +57,8 @@ mod unix {
         dutch: TestProxy,
         /// The gateway of an account. The country is part of the username.
         norwegian: TestProxy,
+        /// Stands in for GitHub, with and without a proxy.
+        github: SocketAddr,
     }
 
     impl World {
@@ -72,7 +74,9 @@ mod unix {
                     .route("9.9.9.9:53", udp_responder().await);
                 proxy
             };
+            let github = release_service("9.10.2").await;
             let world = Self {
+                github,
                 swedish: start(ProxyKind::Socks5, "alice", "192.0.2.24").await,
                 german: start(ProxyKind::Http, "bob", "198.51.100.24").await,
                 french: start(ProxyKind::Https, "claire", "203.0.113.24").await,
@@ -80,8 +84,7 @@ mod unix {
                 norwegian: start(ProxyKind::Http, "erik-no", "203.0.113.25").await,
             };
             world.german.refuse_port(993);
-            let release = release_service("9.10.2").await;
-            world.swedish.route(RELEASES, release);
+            world.swedish.route(RELEASES, github);
             world
         }
     }
@@ -101,7 +104,7 @@ mod unix {
         assert_eq!(ran.code, 3, "{ran:?}");
         passed("without a daemon the CLI ends with 3 and the window says so");
 
-        lab.start_daemon();
+        lab.start_daemon(world.github);
         window.shows("Disconnected");
         window.shows("Add a proxy to pick a country.");
         passed("the window finds the daemon by itself");
@@ -116,7 +119,7 @@ mod unix {
         window.changes_settings(&lab);
         window.links_the_browser(&lab);
         window.connects_and_disconnects(&lab);
-        lab.survives_a_crash(&mut window);
+        lab.survives_a_crash(&world, &mut window);
         window.quit();
     }
 
@@ -202,7 +205,7 @@ mod unix {
             command
         }
 
-        fn start_daemon(&mut self) {
+        fn start_daemon(&mut self, github: SocketAddr) {
             let daemon = self
                 .command("examples/ekorred-dev")
                 .arg(&self.folder)
@@ -210,6 +213,7 @@ mod unix {
                 // The proxy with TLS and the exit check get the usual verification, against the
                 // authority of the tests.
                 .env("SSL_CERT_FILE", fixture("test-ca.crt"))
+                .env("EKORRE_TEST_GITHUB", github.to_string())
                 .stdout(Stdio::null())
                 .spawn()
                 .unwrap();
@@ -411,7 +415,6 @@ mod unix {
             passed("a probe finds the country of a proxy, and the window lists it");
         }
 
-        /// The connections of the next steps add no check, because one is enough for the day.
         fn finds_an_update_once_a_day(&self, world: &World, window: &mut Window) {
             let checks = || {
                 let requests = world.swedish.requests();
@@ -419,10 +422,6 @@ mod unix {
             };
             window.press("open-settings");
             window.press("open-about");
-            window.shows("Connect to check. Ekorre looks for updates only through your proxy.");
-            assert_eq!(checks(), 0, "a check without a connection");
-
-            self.text(&["connect", "SE"], "");
             window.shows("Ekorre 9.10.2 is available.");
             window.is_accessible("about");
             window.press("check-updates");
@@ -439,12 +438,11 @@ mod unix {
             window.press("back");
             window.shows("9.10.2 available");
             window.press("back");
-            self.disconnects(window);
             self.text(&["connect", "SE"], "");
             window.shows("192.0.2.24");
             self.disconnects(window);
-            assert_eq!(checks(), 1, "one check a day");
-            passed("the window finds a newer release through the proxy, once a day");
+            assert_eq!(checks(), 0, "one check a day");
+            passed("the window finds a newer release without a proxy, once a day");
         }
 
         fn connects_through_every_kind(&self, world: &World, window: &mut Window) {
@@ -584,7 +582,7 @@ mod unix {
             passed("config export and import carry proxies, passwords and settings");
         }
 
-        fn survives_a_crash(&mut self, window: &mut Window) {
+        fn survives_a_crash(&mut self, world: &World, window: &mut Window) {
             self.text(&["settings", "--auto-connect", "de"], "");
             self.text(&["connect", "SE"], "");
             window.shows("192.0.2.24");
@@ -594,7 +592,7 @@ mod unix {
             window.hides("192.0.2.24");
             assert_eq!(self.run(&["status"], "").code, 3);
 
-            self.start_daemon();
+            self.start_daemon(world.github);
             wait("the daemon connects by itself", || {
                 self.is_connected_to("DE").then_some(())
             });

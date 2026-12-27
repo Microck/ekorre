@@ -115,8 +115,14 @@ pub enum Request {
     CloseLease {
         lease: Uuid,
     },
-    /// Asks GitHub for the newest release, through the proxy of the tunnel. Refused unless connected.
+    /// Asks GitHub for the newest release: through the proxy of the tunnel while connected, and
+    /// directly while disconnected. Refused while Ekorre blocks traffic.
     CheckForUpdate,
+    /// Fetches and checks the newest release, the same way.
+    PrepareUpdate,
+    /// Starts to install what `PrepareUpdate` got. When it works, the daemon stops and a newer one
+    /// takes its place. Otherwise `UpdateFailed` follows.
+    InstallUpdate,
     ChangeSession {
         source: SourceId,
         country: CountryCode,
@@ -131,6 +137,9 @@ pub enum Response {
     Welcome {
         protocol: u32,
         daemon_version: String,
+        /// Whether `PrepareUpdate` and `InstallUpdate` work for this copy of Ekorre.
+        #[serde(default)]
+        installs_updates: bool,
     },
     Done,
     Status {
@@ -170,6 +179,11 @@ pub enum Response {
     LatestRelease {
         version: String,
     },
+    UpdateReady {
+        /// The new desktop app, which the client puts in place before `InstallUpdate`. Only macOS
+        /// has one: there the app belongs to the user, and elsewhere to the installer.
+        app: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -197,6 +211,10 @@ pub enum Event {
     /// another country. Every subscriber hears it, so a client ignores a lease that is not its own.
     LeaseEnded {
         lease: Uuid,
+    },
+    /// The installer of an update ended, and this daemon still runs. `reason` is a whole sentence.
+    UpdateFailed {
+        reason: String,
     },
 }
 

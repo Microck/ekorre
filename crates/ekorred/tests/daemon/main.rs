@@ -5,6 +5,7 @@ mod connection;
 mod files;
 mod leases;
 mod protocol;
+mod updates;
 
 use std::{net::IpAddr, path::Path, sync::Arc, time::Duration};
 
@@ -13,7 +14,7 @@ use ekorre_core::{
     ipc::{Client, ClientError, Event, IpcAddress, Request, Response, Status},
 };
 use ekorre_net::testing::{ProxyKind, TestPlatform, TestProxy, client_tls, exit_service, fixture};
-use ekorred::Options;
+use ekorred::{Options, Updates};
 use tempfile::TempDir;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -43,11 +44,21 @@ impl Daemon {
     }
 
     async fn start_in(folder: Arc<TempDir>, platform: TestPlatform) -> Self {
+        Self::start_all(folder, platform, no_updates()).await
+    }
+
+    async fn start_with(platform: TestPlatform, updates: Updates) -> Self {
+        let folder = Arc::new(tempfile::tempdir().unwrap());
+        Self::start_all(folder, platform, updates).await
+    }
+
+    async fn start_all(folder: Arc<TempDir>, platform: TestPlatform, updates: Updates) -> Self {
         let platform = Arc::new(platform);
         let options = Options {
             address: address(&folder),
             state_dir: folder.path().join("state"),
             countries: fixture("test-countries.mmdb"),
+            updates,
         };
         let (stop, stopped) = oneshot::channel();
         let (ready, is_ready) = oneshot::channel();
@@ -90,6 +101,14 @@ impl Daemon {
         };
         session.ask(Request::Subscribe);
         session
+    }
+}
+
+/// As for a daemon that no installer put there.
+fn no_updates() -> Updates {
+    Updates {
+        key: String::new(),
+        installer: None,
     }
 }
 

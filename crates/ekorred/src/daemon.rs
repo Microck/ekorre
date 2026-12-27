@@ -11,9 +11,9 @@ use std::{
 use ekorre_core::{
     CountryCode, Effect, ErrorReason, ExitObservation, GeoDb, Input, Machine, Mode, ProbeReport,
     Settings, SourceId, TunnelState, UnixMillis, UpstreamFailure, UpstreamProxy, Usage,
-    ipc::{Event, Outcome, Request, Response, Status},
+    ipc::{Event, IpcError, Outcome, Request, Response, Status},
 };
-use ekorre_net::{Connector, PlatformError, PlatformEvent, Report, Scope, SessionUser};
+use ekorre_net::{Connector, PlatformError, PlatformEvent, Report, Road, Scope, SessionUser};
 use tokio::{
     sync::{
         broadcast::{self, error::RecvError},
@@ -31,6 +31,7 @@ use crate::{
     picker::Picker,
     state_dir::StateDir,
     store::Store,
+    updates::{Ready, Updates},
 };
 
 mod requests;
@@ -83,6 +84,14 @@ pub enum Message {
         report: ProbeReport,
         reply: oneshot::Sender<Outcome>,
     },
+    UpdatePrepared {
+        result: Result<Ready, IpcError>,
+        reply: oneshot::Sender<Outcome>,
+    },
+    /// The installer ended, and the daemon still runs.
+    UpdateFailed {
+        reason: String,
+    },
 }
 
 /// The proxy of the tunnel, from the moment when the daemon can reach it.
@@ -105,6 +114,14 @@ pub struct Channels {
     pub events: broadcast::Sender<Event>,
 }
 
+/// One at a time, because each uses the same file.
+enum Update {
+    None,
+    /// The download or the installer runs.
+    Busy,
+    Ready(Ready),
+}
+
 pub struct Daemon {
     machine: Machine,
     /// The reason when the files cannot be read. The machine then stays in that error, because
@@ -115,6 +132,11 @@ pub struct Daemon {
     picker: Picker,
     connector: Connector,
     channels: Channels,
+    /// How the daemon may reach GitHub. `None` while Ekorre blocks traffic, so that an update can
+    /// neither show the user's own address nor get around the block.
+    road: watch::Sender<Option<Road>>,
+    updates: Updates,
+    update: Update,
     current: Option<Current>,
     /// The lookup or the exit check of the current attempt.
     task: Option<AbortHandle>,
@@ -136,13 +158,18 @@ impl Daemon {
         connector: Connector,
         countries: Option<Arc<GeoDb>>,
         channels: Channels,
+        updates: Updates,
     ) -> Self {
         let usage = connector.meter().usage();
+        let machine = match &store {
+            Ok(store) => Machine::new(store.settings()),
+            Err(reason) => Machine::failed(reason.clone()),
+        };
         Self {
-            machine: match &store {
-                Ok(store) => Machine::new(store.settings()),
-                Err(reason) => Machine::failed(reason.clone()),
-            },
+            road: watch::Sender::new(road(machine.state(), None)),
+            machine,
+            updates,
+            update: Update::None,
             store,
             state_dir,
             countries,
@@ -269,6 +296,22 @@ impl Daemon {
                 self.on_probed(&report);
                 let _ = reply.send(Outcome::Ok(Response::ProbeReport { report }));
             }
+            Message::UpdatePrepared { result, reply } => {
+                let (update, answer) = match result {
+                    Ok(ready) => {
+                        let app = ready.app.clone();
+                        let answer = Outcome::Ok(Response::UpdateReady { app });
+                        (Update::Ready(ready), answer)
+                    }
+                    Err(error) => (Update::None, Outcome::Error(error)),
+                };
+                self.update = update;
+                let _ = reply.send(answer);
+            }
+            Message::UpdateFailed { reason } => {
+                self.update = Update::None;
+                self.publish(Event::UpdateFailed { reason });
+            }
         }
     }
 
@@ -309,11 +352,8 @@ impl Daemon {
                 (TunnelState::Connected { .. }, Some(current)) => Some(current.upstream.clone()),
                 _ => None,
             };
-            self.channels.route.send_if_modified(|route| {
-                let changed = *route != upstream;
-                *route = upstream;
-                changed
-            });
+            replace(&self.road, road(state, upstream.as_ref()));
+            replace(&self.channels.route, upstream);
             self.publish(Event::StatusChanged {
                 status: self.status(),
             });
@@ -609,6 +649,23 @@ impl Daemon {
         // Fails when no client listens.
         let _ = self.channels.events.send(event);
     }
+}
+
+/// The way to GitHub in a state. `upstream` is there only when it carries the traffic.
+fn road(state: &TunnelState, upstream: Option<&UpstreamProxy>) -> Option<Road> {
+    match upstream {
+        Some(upstream) => Some(Road::Proxy(upstream.clone())),
+        None => state.is_idle().then_some(Road::Direct),
+    }
+}
+
+/// Tells those who watch only when the value is another one.
+fn replace<T: PartialEq>(watched: &watch::Sender<T>, new: T) {
+    watched.send_if_modified(|value| {
+        let changed = *value != new;
+        *value = new;
+        changed
+    });
 }
 
 /// The next message that is still there. Pending for ever when no sender is left.

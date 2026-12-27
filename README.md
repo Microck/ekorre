@@ -70,7 +70,7 @@ download from [releases](https://github.com/Microck/ekorre/releases/latest) and 
   ```
 - **macos.** drag the app from the `.dmg` to applications, open it, and click **set up ekorre**. macos asks for your password once. to uninstall, remove the service under settings, background service before you trash the app.
 - **windows.** `-Setup.exe` installs and starts the `Ekorre` service and authorizes the installing user. for `-portable.zip`, run `install-service.ps1` from an elevated PowerShell prompt.
-- **updates.** while connected, ekorre checks github for a new release once a day through your proxy and links to it. it never installs anything itself. turn it off under settings, about.
+- **updates.** ekorre checks github for a new release once a day: through your proxy while connected, directly while disconnected, and never while it blocks your traffic. press **update** under settings, about, and it downloads the release, checks its signature, installs it and opens again. turn the daily check off on the same page. scoop and the archives don't update themselves, so update those the way you installed them.
 
 enabling `ekorred` over SSH can lock you out because it rewrites firewall rules, routes, and DNS. stopping the daemon while connected leaves traffic blocked on purpose, so run `ekorred reset-network` (as root or administrator) when removing it.
 

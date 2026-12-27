@@ -1,9 +1,12 @@
 ; Administrator installer for Ekorre, built by the release workflow:
+;
+; The service updates itself with `Setup.exe /S /UPDATE /D=<folder>`, as SYSTEM.
 ;   makensis -DVERSION=<x.y.z> -DARCH=<x64|arm64> -DSTAGE=<staged_dir> -DICON=<ekorre.ico> -DOUTPUT=<Setup.exe> installer.nsi
 Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "WinVer.nsh"
+!include "FileFunc.nsh"
 
 Name "Ekorre"
 OutFile "${OUTPUT}"
@@ -33,7 +36,50 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (c) 2026 Microck"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+Var IsUpdate
+Var Previous
+
+; Programs that run cannot be overwritten, but they can be moved. So the window and the browser's
+; native host stay open during an update, and the window starts the new version by itself.
+!macro ForEachProgram Do
+  !insertmacro ${Do} "ekorred.exe"
+  !insertmacro ${Do} "ekorre.exe"
+  !insertmacro ${Do} "ekorre-nmh.exe"
+  !insertmacro ${Do} "ekorre-ui.exe"
+  !insertmacro ${Do} "wintun.dll"
+  !insertmacro ${Do} "dbip-country-lite.mmdb"
+  !insertmacro ${Do} "install-service.ps1"
+!macroend
+!macro PutAside File
+  Rename "$INSTDIR\${File}" "$Previous\${File}"
+!macroend
+!macro PutBack File
+  Delete "$INSTDIR\${File}"
+  Rename "$Previous\${File}" "$INSTDIR\${File}"
+!macroend
+
+; What an earlier update left, because a program still ran from there.
+!macro DeletePrevious un
+Function ${un}DeletePrevious
+  FindFirst $0 $1 "$INSTDIR\previous-*"
+  ${DoWhile} $1 != ""
+    RMDir /r /REBOOTOK "$INSTDIR\$1"
+    FindNext $0 $1
+  ${Loop}
+  FindClose $0
+FunctionEnd
+!macroend
+!insertmacro DeletePrevious ""
+!insertmacro DeletePrevious "un."
+
 Function .onInit
+  StrCpy $IsUpdate 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $IsUpdate 1
+  ${EndIf}
   ${IfNot} ${RunningX64}
     MessageBox MB_OK|MB_ICONSTOP "Ekorre requires 64-bit Windows."
     Abort
@@ -53,12 +99,23 @@ FunctionEnd
 Section "Ekorre"
   SetShellVarContext all
   SetRegView 64
-  nsExec::Exec 'taskkill /f /im ekorre-ui.exe'
-  Pop $0
+  ${If} $IsUpdate == 0
+    nsExec::Exec 'taskkill /f /im ekorre-ui.exe'
+    Pop $0
+  ${EndIf}
   ; Unlike sc.exe, net.exe waits until the service has stopped and its files are free.
   nsExec::Exec 'net.exe stop Ekorre'
   Pop $0
   Sleep 500
+
+  Call DeletePrevious
+  ${If} $IsUpdate == 1
+    ; A name that is free, also when an old folder still waits for the next start of Windows.
+    System::Call 'kernel32::GetTickCount()i .r0'
+    StrCpy $Previous "$INSTDIR\previous-$0"
+    CreateDirectory "$Previous"
+    !insertmacro ForEachProgram PutAside
+  ${EndIf}
 
   SetOutPath "$INSTDIR"
   File /r "${STAGE}\*.*"
@@ -76,14 +133,27 @@ Section "Ekorre"
   WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoRepair" 1
 
-  ; Install and start the privileged background service, authorizing the installing user.
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install-service.ps1"'
+  ; Install and start the privileged background service, authorizing the installing user. An update
+  ; runs as SYSTEM and keeps the users that are there.
+  StrCpy $1 ""
+  ${If} $IsUpdate == 1
+    StrCpy $1 "-KeepUsers"
+  ${EndIf}
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install-service.ps1" $1'
   Pop $0
+  ${If} $0 != "0"
+  ${AndIf} $IsUpdate == 1
+    ; The version from before works, and the user may have no network without a service.
+    !insertmacro ForEachProgram PutBack
+    nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install-service.ps1" -KeepUsers'
+    Pop $1
+  ${EndIf}
   ; Without the service the window can do nothing, so this must not look like a success.
   ${If} $0 != "0"
     MessageBox MB_OK|MB_ICONSTOP "Ekorre could not install its background service. Click Show details to see why." /SD IDOK
     Abort "The background service was not installed."
   ${EndIf}
+  Call DeletePrevious
 SectionEnd
 
 Section "Uninstall"
@@ -101,6 +171,7 @@ Section "Uninstall"
   ${EndIf}
   Sleep 500
 
+  Call un.DeletePrevious
   Delete "$SMPROGRAMS\Ekorre.lnk"
   RMDir /r "$INSTDIR\licenses"
   Delete "$INSTDIR\ekorred.exe"

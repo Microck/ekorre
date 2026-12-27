@@ -21,6 +21,7 @@ use crate::{
     server::{self, ServerError},
     state_dir::StateDir,
     store::Store,
+    updates::{self, Updates},
 };
 
 pub struct Options {
@@ -28,6 +29,7 @@ pub struct Options {
     pub state_dir: PathBuf,
     /// The DB-IP database. Without it every exit country is unknown.
     pub countries: PathBuf,
+    pub updates: Updates,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -84,6 +86,7 @@ pub async fn run<P: PlatformNetwork>(
         options.state_dir,
         messages.clone(),
         events.clone(),
+        options.updates.installer.is_some(),
     )?;
 
     let channels = Channels {
@@ -93,7 +96,16 @@ pub async fn run<P: PlatformNetwork>(
         events,
     };
     let countries = open_countries(&options.countries);
-    let mut daemon = Daemon::new(store, state_dir, user, connector, countries, channels);
+    updates::clean_up(&options.updates, state_dir.path());
+    let mut daemon = Daemon::new(
+        store,
+        state_dir,
+        user,
+        connector,
+        countries,
+        channels,
+        options.updates,
+    );
     daemon.begin(was_loaded, blocked);
     ready();
     info!("ready");

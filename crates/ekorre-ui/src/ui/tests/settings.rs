@@ -196,21 +196,21 @@ fn every_page_of_the_settings_opens_and_returns_the_focus() {
     }
 }
 
-/// A connection, and not the start of the program, begins the daily check.
 #[test]
-fn updates_are_looked_for_once_a_day_and_only_while_connected() {
+fn updates_are_looked_for_once_a_day_and_never_during_a_block() {
     let mut window = open("disconnected", NORMAL);
     let is_checking = |window: &Window| window.state.is_busy(&Task::CheckForUpdate);
-    status(&mut window, idle(false));
+    status(&mut window, idle(true));
     status(&mut window, blocked(Mode::Tunnel, timeout(), None));
     assert!(!is_checking(&window));
-    let now = window.state.now;
-    status(&mut window, connected(now, Mode::Tunnel));
+    // It needs no proxy.
+    status(&mut window, idle(false));
     assert!(is_checking(&window));
 
     // A failure waits for the next day too, and disturbs nobody.
     let reply = Err("GitHub gave no answer through your proxy.".to_owned());
     apply(&mut window, Update::Reply(Task::CheckForUpdate, reply));
+    let now = window.state.now;
     status(&mut window, connected(now, Mode::Tunnel));
     assert!(!is_checking(&window));
     assert_eq!(window.state.notice, None);
@@ -223,12 +223,12 @@ fn update_checks_can_be_turned_off_and_started_by_hand() {
     scroll_and_click(&mut window, "open-about");
     window.frame(0.0);
     assert!(is_checked(&window, "check-updates"));
+    status(&mut window, idle(true));
     assert!(element(&window, "check-for-update").disabled);
-    assert!(words(&window).contains("Connect to check."));
+    assert!(words(&window).contains("Ekorre is blocking your traffic"));
 
     scroll_and_click(&mut window, "check-updates");
-    let now = window.state.now;
-    status(&mut window, connected(now, Mode::Tunnel));
+    status(&mut window, idle(false));
     assert!(!is_checked(&window, "check-updates"));
     assert!(!window.state.is_busy(&Task::CheckForUpdate));
 
@@ -257,6 +257,74 @@ fn only_a_newer_release_is_offered() {
     assert_eq!(window.state.updates.found, newer);
     key(&mut window, Key::Escape);
     assert!(words(&window).contains("9.10.2 available"));
+}
+
+#[test]
+fn one_press_installs_an_update_and_starts_the_new_version() {
+    let mut window = open("update-available", NORMAL);
+    scroll_and_click(&mut window, "install-update");
+    assert!(window.state.is_busy(&Task::InstallUpdate));
+    window.frame(0.0);
+    assert!(element(&window, "install-update").disabled);
+    assert!(words(&window).contains("Downloading Ekorre 9.10.2."));
+
+    // The service stops, and nobody has to find it.
+    apply(&mut window, Update::Offline(Problem::NotRunning));
+    window.update(|state, _| state.pages.clear());
+    window.frame(0.0);
+    assert!(words(&window).contains("Updating Ekorre"));
+    assert!(window.take_shell_request().is_none());
+
+    let mut newer = open("disconnected", NORMAL).state.online().unwrap().clone();
+    newer.daemon_version = "9.10.2".to_owned();
+    apply(&mut window, Update::Online(Box::new(newer)));
+    assert!(matches!(
+        window.take_shell_request(),
+        Some(rune::Shell::Relaunch)
+    ));
+}
+
+#[test]
+fn an_update_that_fails_says_so_and_can_be_tried_again() {
+    let mut window = open("update-available", NORMAL);
+    scroll_and_click(&mut window, "install-update");
+    let reply = Err("The download was damaged. Try again.".to_owned());
+    apply(&mut window, Update::Reply(Task::InstallUpdate, reply));
+    window.frame(0.0);
+    assert!(words(&window).contains("Ekorre was not updated. The download was damaged."));
+
+    // The installer ended, and the service still runs.
+    scroll_and_click(&mut window, "install-update");
+    apply(
+        &mut window,
+        Update::Reply(Task::InstallUpdate, Ok(Reply::Done)),
+    );
+    let reason = "The installer said: no room.".to_owned();
+    apply(&mut window, Update::Event(Event::UpdateFailed { reason }));
+    window.frame(0.0);
+    assert!(words(&window).contains("Ekorre was not updated. The installer said: no room."));
+
+    // The installer put the version from before back.
+    scroll_and_click(&mut window, "install-update");
+    let same = window.state.online().unwrap().clone();
+    apply(
+        &mut window,
+        Update::Reply(Task::InstallUpdate, Ok(Reply::Done)),
+    );
+    apply(&mut window, Update::Offline(Problem::NotRunning));
+    apply(&mut window, Update::Online(Box::new(same)));
+    let notice = window.state.notice.clone().unwrap();
+    assert!(notice.is_error && notice.text.contains("The version from before"));
+    assert!(window.take_shell_request().is_none());
+    assert_eq!(window.state.updates.installing, None);
+}
+
+/// Scoop and others look after their own files.
+#[test]
+fn a_copy_that_cannot_update_itself_links_to_the_release() {
+    let window = open("update-by-hand", NORMAL);
+    assert!(!element(&window, "download-update").disabled);
+    assert!(!words(&window).contains("Update\n"));
 }
 
 /// The next check can be a day away.

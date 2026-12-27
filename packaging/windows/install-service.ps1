@@ -12,6 +12,10 @@ Path of ekorred.exe. The default is the one beside this script.
 Who may control Ekorre. The default is the person who runs this script. An installer that elevates
 through another administrator account must pass the SID of the person who started it.
 
+.PARAMETER KeepUsers
+Leaves the list of people who may control Ekorre as it is. For an update, which the service itself
+starts as SYSTEM.
+
 .PARAMETER Uninstall
 Stops the service and removes its rules, routes and settings. Keeps the configuration.
 #>
@@ -20,6 +24,7 @@ param(
     [string] $Program,
     [ValidatePattern('^S-1-[0-9-]+$')]
     [string] $UserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value,
+    [switch] $KeepUsers,
     [switch] $Uninstall
 )
 
@@ -87,6 +92,9 @@ if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) {
     throw "$state is a link to another folder. Delete it and run this script again."
 }
 $isOurs = Test-AdministratorsOwn $state
+if ($KeepUsers -and -not $isOurs) {
+    throw "$state belongs to someone else, so its list of users cannot stay. Install Ekorre again."
+}
 
 # The folder comes first. `takeown /A` gives it to the administrators even where its rights keep them
 # out, which `icacls /setowner` cannot do.
@@ -111,7 +119,8 @@ foreach ($file in $files) {
 # counts: a planted configuration could send all traffic through their proxy. In a folder that this
 # script made, someone could add a file until the rights above were in force, and still owns it.
 $files | Where-Object {
-    -not $isOurs -or $_.Name -eq 'access.json' -or -not (Test-AdministratorsOwn $_.FullName)
+    -not $isOurs -or ($_.Name -eq 'access.json' -and -not $KeepUsers) -or
+    -not (Test-AdministratorsOwn $_.FullName)
 } | Remove-Item -Force
 if (Get-ChildItem -LiteralPath $state -Force) {
     Invoke-Checked 'takeown.exe' @('/F', "$state\*", '/A')
@@ -119,7 +128,9 @@ if (Get-ChildItem -LiteralPath $state -Force) {
 }
 
 # The service reads the list when it starts, so this comes first.
-Invoke-Checked $Program @('authorize', $UserSid)
+if (-not $KeepUsers) {
+    Invoke-Checked $Program @('authorize', $UserSid)
+}
 
 New-Service -Name $ServiceName -DisplayName 'Ekorre' -StartupType Automatic `
     -Description 'Sends the traffic of this device through your own proxies.' `

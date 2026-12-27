@@ -51,10 +51,15 @@ pub fn view(state: &State) -> TrayView {
     }
     menu.push(TrayItem::Separator);
     if let Some(version) = state.newer_release() {
-        menu.push(TrayItem::action(
-            UPDATE,
-            format!("Download Ekorre {version}"),
-        ));
+        let label = if state.updates.installing.is_some() {
+            "Updating Ekorre".to_owned()
+        } else if state.can_install_update() {
+            format!("Update to Ekorre {version}")
+        } else {
+            format!("Download Ekorre {version}")
+        };
+        let is_enabled = state.updates.installing.is_none();
+        menu.push(TrayItem::action(UPDATE, label).enabled(is_enabled));
     }
     menu.extend([
         TrayItem::action(OPEN, "Open Ekorre"),
@@ -96,7 +101,11 @@ impl State {
                 self.act(action, tx);
             }
         } else if id == UPDATE {
-            self.open_release(tx);
+            if self.can_install_update() {
+                self.install_update();
+            } else {
+                self.open_release(tx);
+            }
         } else if let Some(country) = id
             .strip_prefix(COUNTRY)
             .and_then(|code| code.parse::<CountryCode>().ok())

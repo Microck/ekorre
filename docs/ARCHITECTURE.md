@@ -699,8 +699,14 @@ pub enum Request {
     /// The lease ends with `CloseLease` or when this connection closes.
     OpenLease { country: CountryCode },
     CloseLease { lease: Uuid },
-    /// Asks GitHub for the newest release, through the proxy of the tunnel. Refused unless connected.
+    /// Asks GitHub for the newest release: through the proxy of the tunnel while connected, and
+    /// directly while disconnected. Refused while Ekorre blocks traffic.
     CheckForUpdate,
+    /// Fetches and checks the newest release, the same way.
+    PrepareUpdate,
+    /// Starts to install what `PrepareUpdate` got. When it works, the daemon stops and a newer one
+    /// takes its place. Otherwise `UpdateFailed` follows.
+    InstallUpdate,
     /// Reconnect only the active source in the same country, with a new session token.
     ChangeSession { source: SourceId, country: CountryCode, mode: SessionMode, minutes: Option<u16> },
 }
@@ -708,7 +714,7 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
-    Welcome { protocol: u32, daemon_version: String },
+    Welcome { protocol: u32, daemon_version: String, installs_updates: bool },
     Done,
     Status { status: Status },
     Countries { countries: Vec<CountryEntry> },
@@ -723,6 +729,8 @@ pub enum Response {
     Lease { lease: Lease },
     /// Three numbers, such as "0.1.2". It can be the version that is installed.
     LatestRelease { version: String },
+    /// The new desktop app, which the client puts in place before `InstallUpdate`. Only on macOS.
+    UpdateReady { app: Option<PathBuf> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -739,6 +747,8 @@ pub enum Event {
     /// The daemon closed this lease and its port, for example because its proxy was removed or got
     /// another country. Every subscriber hears it, so a client ignores a lease that is not its own.
     LeaseEnded { lease: Uuid },
+    /// The installer of an update ended, and this daemon still runs. `reason` is a whole sentence.
+    UpdateFailed { reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -845,7 +855,7 @@ Daemon messages:
 
 <!-- wire: ServerMessage -->
 ```json
-{"kind":"response","id":1,"outcome":{"ok":{"type":"welcome","protocol":1,"daemon_version":"0.1.0"}}}
+{"kind":"response","id":1,"outcome":{"ok":{"type":"welcome","protocol":1,"daemon_version":"0.1.0","installs_updates":true}}}
 {"kind":"response","id":2,"outcome":{"ok":{"type":"done"}}}
 {"kind":"event","event":{"type":"status_changed","status":{"state":{"phase":"connecting","country":"SE","mode":"tunnel","stage":"checking_exit"},"protection":"blocking"}}}
 {"kind":"event","event":{"type":"status_changed","status":{"state":{"phase":"connected","country":"SE","mode":"tunnel","source":"6f0c9a52-3c1e-4a4e-9a53-0d2a5f1c7b10","exit":{"ip":"198.51.100.24","country":"SE","verdict":"match","observed_at":1798118830000},"since":1798118830120},"protection":"full_device"}}}
@@ -1371,13 +1381,25 @@ Keep the native port open while a lease is in use. Closing it ends the lease. A 
 
 DB-IP publishes a new file each month. Update the month and hash together in a release.
 
-**Update check.** `check_for_update` asks `https://github.com/Microck/ekorre/releases/latest` and reads the version from the redirect to the newest release. It follows no redirect, downloads no file and installs nothing.
+**Update check.** `check_for_update` asks `https://github.com/Microck/ekorre/releases/latest` and reads the version from the redirect to the newest release.
 
-- The daemon makes the request with `Connector::latest_release`, through the proxy that carries the tunnel. The proxy looks up `github.com`, so no DNS query leaves the device. The window never makes the request itself, because in system-proxy mode it could go out directly.
-- The daemon refuses while its route is empty, which is every state but `Connected`. When the route changes, a running check ends. The check adds no firewall rule and no way to a proxy.
-- Only `Microck/ekorre/releases/tag/v` and three numbers count as an answer. The window puts the version into a link.
-- The bytes count toward the data cap, like all traffic through a `Connector`. GitHub answers with about 6 KB.
-- GitHub sees the exit address and that someone there asks about Ekorre. The request names no version and no program.
+- The daemon makes every request to GitHub (`Connector::latest_release`, `Connector::release_file`). The window never does, because in system-proxy mode it could go out directly.
+- The daemon goes where the traffic of other programs goes (`Road`). While `Connected` that is the proxy of the tunnel, which also looks up `github.com`, so no DNS query leaves the device. In `Disconnected` with `blocking: false` and no `resume` it is a direct connection. In every other state the daemon refuses. When the road changes, a running request ends.
+- The direct socket has no mark and uses the lookup of the system (`PlatformNetwork::dial_direct`). To the firewall on Linux it is a socket like that of any program, and elsewhere the firewall admits the daemon only to the addresses of proxies. So a block that comes in the meantime stops it too.
+- Only `Microck/ekorre/releases/tag/v` and three numbers count as an answer. The version goes into links and file names.
+- The bytes count toward the data cap when they go through a proxy. A check takes about 6 KB, and an update 20 to 28 MB.
+- GitHub sees the exit address, or the user's own while disconnected, and that someone there asks about Ekorre. The request names no version and no program.
+
+**Update.** `prepare_update` fetches the newest release and checks it. `install_update` runs its installer. Both work only when `welcome` says `installs_updates`: for the `.deb`, for `Setup.exe` and for the service of the macOS app. Scoop, the archives and other package managers look after their own files, and there the window links to the release.
+
+- The client names neither a version nor a file. The daemon takes only a version that is higher than its own.
+- `SHA256SUMS.txt.minisig` must be a signature by the key in `packaging/update.pub`, which is part of the daemon, and its trusted comment must be `ekorre-release:v<version>`. Without that comment, someone on the way could offer an old release as a new one. Then the package must have the checksum in the list. The private key is the secret `MINISIGN_SECRET_KEY` of the repository, and a release without it fails.
+- The package waits in the state directory, where only root or administrators can write. So nobody can exchange it between the check and the start.
+- An installer stops the daemon, and the firewall then holds as in any restart. A daemon that was connected blocks until the next one has connected again.
+- Linux: `systemd-run` starts `dpkg --install` and `systemctl restart ekorred` in a unit of their own, because the unit of the daemon may not write to `/usr`.
+- Windows: `Setup.exe /S /UPDATE` runs as SYSTEM. It moves the programs that still run into a `previous-*` folder instead of ending them, keeps `access.json`, and puts the old files back when the new service does not start.
+- macOS: the daemon copies `Ekorre.app` out of the image to `/var/run/ekorre/update`. The window puts it in place of its own app, because that folder belongs to the user, and root must not write to a path that a user controls. Then `service.sh install` replaces the service, as in the setup.
+- `install_update` answers when the installer has started. When it works, the daemon stops, and the window waits for one with a higher version. If the installer ends and the daemon still runs three seconds later, `update_failed` tells why. The wait is there because systemd ends the daemon and `systemd-run` together. When the higher version answers, the window starts its own program again, which is the new one by now. A daemon with the old version means that the update failed.
 
 The window decides when to ask: at most once in 24 hours, counted from the start of the last check, even if it failed. It keeps the newest version that it heard of, so a restart does not hide it. `check_updates`, `last_update_check` and `latest_release` are preferences of the window and not `Settings`, because the daemon never checks by itself.
 
@@ -1449,7 +1471,7 @@ In system-proxy mode use `status.proxy-bypass` and never the word "protected". T
 
 **Settings.** The settings have a control for every field of `Settings`. The switches are on the first page, and the data cap, the exit check, the browser link, the configuration file and the page about Ekorre are one page further. `auto_connect` is a switch that starts with the country that "Connect" would use, and a row below it that opens the country picker. A switch moves only when the daemon reports `settings_changed`. The browser link runs the `ekorre-nmh` beside the program and shows its stdout.
 
-**Updates.** The page about Ekorre has the switch for the daily check, the result and "Check now". For a newer release it has "Download", which opens the release page in the browser. The row that leads there and the tray menu name the version too. The strip of the main view stays free for warnings about the connection, and a failed check shows only on the page about Ekorre.
+**Updates.** The page about Ekorre has the switch for the daily check, the result and "Check now". For a newer release it has "Update", or "Download" with a link to the release when Ekorre cannot install it itself. While an update runs, the main view says so instead of reporting a lost service. The row that leads there and the tray menu name the version too. The strip of the main view stays free for warnings about the connection, and a failed check shows only on the page about Ekorre.
 
 **Fallback.** No compile blocker was found, so there is no fallback code. Replace Rune with Slint 1.19.1 if one of these fails before release: a signed install on all three systems, tray open and quit on Windows, macOS, GNOME and KDE, keyboard and screen-reader use, or mixed-DPI windows. Only `crates/ekorre-ui` would change.
 

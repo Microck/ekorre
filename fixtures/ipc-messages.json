@@ -24,10 +24,12 @@
     {"id": 22, "request": {"type": "open_lease", "country": "DE"}},
     {"id": 23, "request": {"type": "close_lease", "lease": "0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11"}},
     {"id": 24, "request": {"type": "check_for_update"}},
-    {"id": 25, "request": {"type": "change_session", "source": "0d6e4d7c-52f0-4a0c-8f0e-7c1b9d3e2a44", "country": "SE", "mode": "sticky", "minutes": 30}}
+    {"id": 25, "request": {"type": "change_session", "source": "0d6e4d7c-52f0-4a0c-8f0e-7c1b9d3e2a44", "country": "SE", "mode": "sticky", "minutes": 30}},
+    {"id": 26, "request": {"type": "prepare_update"}},
+    {"id": 27, "request": {"type": "install_update"}}
   ],
   "server": [
-    {"kind": "response", "id": 1, "outcome": {"ok": {"type": "welcome", "protocol": 1, "daemon_version": "0.1.0"}}},
+    {"kind": "response", "id": 1, "outcome": {"ok": {"type": "welcome", "protocol": 1, "daemon_version": "0.1.0", "installs_updates": true}}},
     {"kind": "response", "id": 2, "outcome": {"ok": {"type": "done"}}},
     {"kind": "response", "id": 3, "outcome": {"ok": {"type": "status", "status": {"state": {"phase": "disconnected", "blocking": false, "resume": null}, "protection": "none"}}}},
     {"kind": "response", "id": 4, "outcome": {"ok": {"type": "countries", "countries": [{"country": "SE", "sources": 2, "disputed": true}, {"country": null, "sources": 1, "disputed": false}]}}},
@@ -41,6 +43,7 @@
     {"kind": "response", "id": 12, "outcome": {"ok": {"type": "config", "document": {"config": {"version": 1, "sources": [{"kind": "static", "id": "6f0c9a52-3c1e-4a4e-9a53-0d2a5f1c7b10", "scheme": "socks5", "host": "203.0.113.7", "port": 1080, "username": "alice", "country": "SE"}, {"kind": "account", "id": "0d6e4d7c-52f0-4a0c-8f0e-7c1b9d3e2a44", "template": {"id": "custom", "name": "My provider", "schemes": ["http", "socks5"], "rotating": {"endpoint": "gate.example.com:80", "username": "{username}-{country}", "password": "{password}"}, "sticky": {"endpoint": "gate.example.com:80", "username": "{username}-{country}-{session}", "password": "{password}"}, "documented_ports": [], "docs_url": null}, "scheme": "http", "username": "bob", "port": null, "countries": ["DE", "SE"], "session": "sticky"}], "settings": {"mode": "tunnel", "block_when_disconnected": true, "auto_connect": "SE", "allow_lan": false, "failover": true, "monthly_cap_bytes": 50000000000, "exit_check_url": "https://www.cloudflare.com/cdn-cgi/trace"}}}}}},
     {"kind": "response", "id": 13, "outcome": {"ok": {"type": "lease", "lease": {"id": "0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11", "country": "DE", "host": "127.0.0.1", "port": 49731, "username": "k3v9", "password": "b1946ac92492d234"}}}},
     {"kind": "response", "id": 14, "outcome": {"ok": {"type": "latest_release", "version": "0.1.2"}}},
+    {"kind": "response", "id": 26, "outcome": {"ok": {"type": "update_ready", "app": "/var/run/ekorre/update/Ekorre.app"}}},
     {"kind": "response", "id": 100, "outcome": {"error": {"code": "forbidden", "message": "Something went wrong."}}},
     {"kind": "response", "id": 101, "outcome": {"error": {"code": "protocol_mismatch", "message": "Something went wrong."}}},
     {"kind": "response", "id": 102, "outcome": {"error": {"code": "invalid_request", "message": "Something went wrong."}}},
@@ -82,6 +85,7 @@
     {"kind": "event", "event": {"type": "settings_changed", "settings": {"mode": "tunnel", "block_when_disconnected": true, "auto_connect": "SE", "allow_lan": false, "failover": true, "monthly_cap_bytes": 50000000000, "exit_check_url": "https://www.cloudflare.com/cdn-cgi/trace"}}},
     {"kind": "event", "event": {"type": "port_refused", "port": 993}},
     {"kind": "event", "event": {"type": "vpn_conflict", "name": "Tailscale"}},
-    {"kind": "event", "event": {"type": "lease_ended", "lease": "0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11"}}
+    {"kind": "event", "event": {"type": "lease_ended", "lease": "0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11"}},
+    {"kind": "event", "event": {"type": "update_failed", "reason": "The installer said: no room for the update"}}
   ]
 }

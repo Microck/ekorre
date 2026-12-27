@@ -3,6 +3,16 @@
 All notable changes to Ekorre are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Updates inside the app:** Press **Update** in the tray menu or under **Settings**, **About**. Ekorre downloads the new version, checks its signature, installs it and opens again, without a password prompt. Your internet pauses for a few seconds, and separate windows close. This works for the Windows installer, the macOS app and the `.deb`. Version 0.4.0 and older cannot do this yet, so install this version by hand once.
+
+### Changed
+
+- **Update check without a proxy:** Ekorre can now look for updates while disconnected, and then asks GitHub directly. While connected it still uses only your proxy, and while it blocks your traffic it does not check. You can turn the daily check off.
+
 ## [0.4.0] - 2026-12-26
 
 ### Added

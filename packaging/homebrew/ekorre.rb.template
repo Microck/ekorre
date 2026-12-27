@@ -10,6 +10,7 @@ cask "ekorre" do
   desc "Route your whole computer through proxies you already own"
   homepage "https://ekorre.micr.dev"
 
+  auto_updates true
   depends_on macos: ">= :monterey"
 
   app "Ekorre.app"
@@ -35,7 +36,7 @@ cask "ekorre" do
 
   caveats <<~EOS
     Open Ekorre and click "Set up Ekorre" to add its background service.
-    After an upgrade, open it again and click "Update".
+    Ekorre updates itself. After "brew upgrade --greedy", open it and click "Update".
 
     Before you uninstall, open Settings > Background service in Ekorre and
     click "Remove service". Otherwise the service keeps running.
