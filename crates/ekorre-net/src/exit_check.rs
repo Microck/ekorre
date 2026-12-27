@@ -52,12 +52,18 @@ impl Connector {
         if http::status_of(&head) != Some(200) {
             return Ok(None);
         }
-        let mut body = String::new();
-        let read = reply.read_to_string(&mut body).await;
-        // Many servers close without the TLS goodbye. The address still arrived in full.
-        if read.is_err() && body.is_empty() {
-            read?;
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            match reply.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                // Many servers close without the TLS close_notify. Keep any bytes already received.
+                Err(_) if !raw.is_empty() => break,
+                Err(error) => return Err(error),
+            }
         }
+        let body = String::from_utf8_lossy(&raw);
         Ok(parse_exit_ip(&body))
     }
 

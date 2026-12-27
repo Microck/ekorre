@@ -53,11 +53,19 @@ pub(crate) async fn socks4_connect(
     request.extend(to.port().to_be_bytes());
     match to {
         Target::Ip(SocketAddr::V4(address)) => {
-            request.extend(address.ip().octets());
+            let octets = address.ip().octets();
+            // SOCKS4a proxies treat 0.0.0.1..=0.0.0.255 as the domain-name sentinel.
+            if octets[..3] == [0, 0, 0] && octets[3] != 0 {
+                return Err(ConnectError::target(UpstreamFailure::TargetRefused));
+            }
+            request.extend(octets);
             request.extend(user.as_bytes());
         }
         // An address of the form 0.0.0.x announces a name after the user.
         Target::Domain(name, _) => {
+            if name.contains('\0') {
+                return Err(protocol("the destination cannot be sent over SOCKS4"));
+            }
             request.extend([0, 0, 0, 1]);
             request.extend(user.as_bytes());
             request.push(0);
@@ -72,6 +80,9 @@ pub(crate) async fn socks4_connect(
 
     let mut reply = [0; 8];
     stream.read_exact(&mut reply).await.map_err(broken)?;
+    if reply[0] != 0 {
+        return Err(protocol(&format!("SOCKS4 reply version {}", reply[0])));
+    }
     match reply[1] {
         0x5a => Ok(()),
         0x5b => Err(ConnectError::target(UpstreamFailure::Unreachable)),
@@ -90,9 +101,9 @@ pub(crate) async fn socks5_log_in(
         Some(_) => &[socks5::VERSION, 2, socks5::NO_LOGIN, socks5::PASSWORD_LOGIN],
         None => &[socks5::VERSION, 1, socks5::NO_LOGIN],
     };
-    send(stream, greeting).await?;
+    send_proxy(stream, greeting).await?;
     let mut choice = [0; 2];
-    stream.read_exact(&mut choice).await.map_err(broken)?;
+    stream.read_exact(&mut choice).await.map_err(broken_proxy)?;
     match (choice, &via.credentials) {
         ([socks5::VERSION, socks5::NO_LOGIN], _) => Ok(()),
         ([socks5::VERSION, socks5::PASSWORD_LOGIN], Some(login)) => {
@@ -103,13 +114,16 @@ pub(crate) async fn socks5_log_in(
             let mut request = vec![socks5::LOGIN_VERSION];
             for field in fields {
                 let length = u8::try_from(field.len())
-                    .map_err(|_| protocol("the login is too long for SOCKS5"))?;
+                    .map_err(|_| protocol_proxy("the login is too long for SOCKS5"))?;
                 request.push(length);
                 request.extend(field);
             }
-            send(stream, &request).await?;
+            send_proxy(stream, &request).await?;
             let mut reply = [0; 2];
-            stream.read_exact(&mut reply).await.map_err(broken)?;
+            stream.read_exact(&mut reply).await.map_err(broken_proxy)?;
+            if reply[0] != socks5::LOGIN_VERSION {
+                return Err(protocol_proxy("the reply is not SOCKS5 login"));
+            }
             if reply[1] == 0 {
                 Ok(())
             } else {
@@ -117,7 +131,7 @@ pub(crate) async fn socks5_log_in(
             }
         }
         ([socks5::VERSION, _], _) => Err(ConnectError::proxy(UpstreamFailure::AuthRejected)),
-        _ => Err(protocol("the reply is not SOCKS5")),
+        _ => Err(protocol_proxy("the reply is not SOCKS5")),
     }
 }
 
@@ -128,10 +142,14 @@ pub(crate) async fn socks5_command(
     to: &Target,
 ) -> Result<Target, ConnectError> {
     let mut request = vec![socks5::VERSION, command, 0];
-    socks5::write_target(&mut request, to);
+    socks5::write_target(&mut request, to)
+        .map_err(|_| protocol("the destination is too long for SOCKS5"))?;
     send(stream, &request).await?;
     let mut reply = [0; 3];
     stream.read_exact(&mut reply).await.map_err(broken)?;
+    if reply[0] != socks5::VERSION || reply[2] != 0 {
+        return Err(protocol("the reply is not SOCKS5"));
+    }
     match reply[1] {
         socks5::reply::SUCCEEDED => socks5::read_target(stream).await.map_err(broken),
         socks5::reply::REFUSED if command == socks5::CONNECT => Err(refused(to)),
@@ -178,8 +196,35 @@ fn broken(error: io::Error) -> ConnectError {
     }
 }
 
+async fn send_proxy(
+    stream: &mut (impl AsyncWrite + Unpin),
+    bytes: &[u8],
+) -> Result<(), ConnectError> {
+    let sent = async {
+        stream.write_all(bytes).await?;
+        stream.flush().await
+    };
+    sent.await.map_err(broken_proxy)
+}
+
+fn broken_proxy(error: io::Error) -> ConnectError {
+    let inner = error.get_ref().and_then(|inner| inner.downcast_ref());
+    match inner {
+        Some(UpstreamFailure::DataCapReached) => {
+            ConnectError::proxy(UpstreamFailure::DataCapReached)
+        }
+        _ => protocol_proxy(&format!("the connection broke ({})", error.kind())),
+    }
+}
+
 fn protocol(detail: &str) -> ConnectError {
     ConnectError::target(UpstreamFailure::Protocol {
+        detail: detail.to_owned(),
+    })
+}
+
+fn protocol_proxy(detail: &str) -> ConnectError {
+    ConnectError::proxy(UpstreamFailure::Protocol {
         detail: detail.to_owned(),
     })
 }

@@ -41,6 +41,9 @@ impl Connector {
     pub async fn latest_release(&self, road: &Road) -> io::Result<String> {
         let url = CheckUrl::parse(LATEST_RELEASE).expect("the address of the releases is valid");
         let (head, _) = self.ask_github(road, &url).await?;
+        if !matches!(http::status_of(&head), Some(301 | 302 | 303 | 307 | 308)) {
+            return Err(invalid("GitHub named no release"));
+        }
         http::header(&head, "location")
             .and_then(version_in)
             .ok_or_else(|| invalid("GitHub named no release"))
@@ -134,9 +137,12 @@ fn invalid(reason: &'static str) -> io::Error {
 fn version_in(page: &str) -> Option<String> {
     let version = page.strip_prefix(RELEASE_PAGE)?;
     let numbers: Vec<&str> = version.split('.').collect();
-    // `parse` alone would take a sign as well.
-    let is_number =
-        |text: &&str| text.bytes().all(|byte| byte.is_ascii_digit()) && text.parse::<u32>().is_ok();
+    // `parse` alone would take a sign or leading zeros.
+    let is_number = |text: &&str| {
+        !(text.len() > 1 && text.starts_with('0'))
+            && text.bytes().all(|byte| byte.is_ascii_digit())
+            && text.parse::<u32>().is_ok()
+    };
     (numbers.len() == 3 && numbers.iter().all(is_number)).then(|| version.to_owned())
 }
 
@@ -156,6 +162,8 @@ mod tests {
             "https://github.com/Microck/ekorre/releases".to_owned(),
             "https://example.com/Microck/ekorre/releases/tag/v9.0.0".to_owned(),
             format!("{page}/v1.0.0-rc.1"),
+            format!("{page}/v01.2.3"),
+            format!("{page}/v1.02.3"),
             format!("{page}/v1.0"),
             format!("{page}/v1.0.+1"),
             format!("{page}/v1.0.0/../../../../evil"),

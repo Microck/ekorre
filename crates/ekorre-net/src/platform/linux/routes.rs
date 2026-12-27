@@ -163,11 +163,11 @@ fn contains(route: &RouteMessage, ip: IpAddr) -> bool {
         // A default route has no destination.
         (AddressFamily::Inet, IpAddr::V4(_), None)
         | (AddressFamily::Inet6, IpAddr::V6(_), None) => prefix == 0,
-        (_, IpAddr::V4(ip), Some(IpAddr::V4(network))) => {
+        (_, IpAddr::V4(ip), Some(IpAddr::V4(network))) if prefix <= 32 => {
             let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(0);
             ip.to_bits() & mask == network.to_bits() & mask
         }
-        (_, IpAddr::V6(ip), Some(IpAddr::V6(network))) => {
+        (_, IpAddr::V6(ip), Some(IpAddr::V6(network))) if prefix <= 128 => {
             let mask = u128::MAX.checked_shl(128 - prefix).unwrap_or(0);
             ip.to_bits() & mask == network.to_bits() & mask
         }
@@ -220,6 +220,38 @@ fn pinned(route: &RouteMessage, ip: IpAddr) -> RouteMessage {
 
 /// Without IPv6 in the kernel nothing can leak over it, and adding addresses would fail.
 fn has_ipv6() -> bool {
-    std::fs::read_to_string("/proc/sys/net/ipv6/conf/all/disable_ipv6")
-        .is_ok_and(|disabled| disabled.trim() == "0")
+    [
+        "/proc/sys/net/ipv6/conf/all/disable_ipv6",
+        "/proc/sys/net/ipv6/conf/default/disable_ipv6",
+    ]
+    .iter()
+    .all(|path| std::fs::read_to_string(path).is_ok_and(|disabled| disabled.trim() == "0"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use super::*;
+
+    #[test]
+    fn contains_rejects_out_of_range_prefixes_without_panicking() {
+        let mut v4 = RouteMessage::default();
+        v4.header.address_family = AddressFamily::Inet;
+        v4.header.destination_prefix_length = 33;
+        v4.attributes
+            .push(RouteAttribute::Destination(RouteAddress::Inet(
+                Ipv4Addr::new(10, 0, 0, 0),
+            )));
+        assert!(!contains(&v4, IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
+
+        let mut v6 = RouteMessage::default();
+        v6.header.address_family = AddressFamily::Inet6;
+        v6.header.destination_prefix_length = 129;
+        v6.attributes
+            .push(RouteAttribute::Destination(RouteAddress::Inet6(
+                Ipv6Addr::LOCALHOST,
+            )));
+        assert!(!contains(&v6, IpAddr::V6(Ipv6Addr::LOCALHOST)));
+    }
 }

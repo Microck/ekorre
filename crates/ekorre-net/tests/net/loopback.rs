@@ -461,3 +461,76 @@ async fn each_lease_has_its_own_port_and_country() {
     assert_eq!((sweden.requests().len(), germany.requests().len()), (1, 2));
     assert_ne!(address("127.0.0.1:1"), first.server.addr());
 }
+
+#[tokio::test]
+async fn aba_route_bounce_closes_stale_connections() {
+    let sweden = TestProxy::start(ProxyKind::Http, None).await;
+    let echo = echo_server().await;
+    sweden.route("echo.test:7", echo);
+
+    let local = local(login(), Some(sweden.upstream())).await;
+    let mut client = dial(local.server.addr()).await;
+    assert_eq!(socks5_command(&mut client, 1).await[1], 0);
+    assert_echo(&mut client, "before-bounce").await;
+
+    // Bounce Some(A) -> None -> Some(A) without yielding between sends.
+    local.route.send(None).unwrap();
+    local.route.send(Some(sweden.upstream())).unwrap();
+    assert_eq!(
+        read_all(&mut client).await,
+        "",
+        "the old connection ended on ABA bounce"
+    );
+}
+
+#[tokio::test]
+async fn loopback_enforces_socks5_framing_and_case_insensitive_basic_auth() {
+    let proxy = TestProxy::start(ProxyKind::Http, None).await;
+    proxy.route("echo.test:7", echo_server().await);
+    let local = local(login(), Some(proxy.upstream())).await;
+
+    // Lowercase "basic" auth scheme must be accepted per RFC 7617.
+    let mut http_client = dial(local.server.addr()).await;
+    let request =
+        format!("CONNECT echo.test:7 HTTP/1.1\r\nProxy-Authorization: basic {BASIC_LOGIN}\r\n\r\n");
+    http_client.write_all(request.as_bytes()).await.unwrap();
+    let mut head = [0u8; 39];
+    http_client.read_exact(&mut head).await.unwrap();
+    assert!(head.starts_with(b"HTTP/1.1 200"));
+    assert_echo(&mut http_client, "case-insensitive").await;
+
+    // Malformed SOCKS5 request RSV != 0 must be rejected.
+    let mut socks = dial(local.server.addr()).await;
+    socks.write_all(&[5, 1, 2]).await.unwrap();
+    let mut choice = [0u8; 2];
+    socks.read_exact(&mut choice).await.unwrap();
+    assert_eq!(choice, [5, 2]);
+    // Use invalid RFC 1929 auth version 2 first.
+    let mut bad_auth = dial(local.server.addr()).await;
+    bad_auth.write_all(&[5, 1, 2]).await.unwrap();
+    bad_auth.read_exact(&mut choice).await.unwrap();
+    bad_auth
+        .write_all(&[
+            2, 5, b'l', b'e', b'a', b's', b'e', 6, b's', b'3', b'c', b'r', b'e', b't',
+        ])
+        .await
+        .unwrap();
+    let mut auth_reply = [0u8; 2];
+    bad_auth.read_exact(&mut auth_reply).await.unwrap();
+    assert_eq!(auth_reply, [1, 1], "bad RFC 1929 auth version rejected");
+
+    // Valid auth, then request with bad RSV = 0x77.
+    socks
+        .write_all(&[
+            1, 5, b'l', b'e', b'a', b's', b'e', 6, b's', b'3', b'c', b'r', b'e', b't',
+        ])
+        .await
+        .unwrap();
+    socks.read_exact(&mut auth_reply).await.unwrap();
+    assert_eq!(auth_reply, [1, 0]);
+    socks
+        .write_all(&[5, 1, 0x77, 1, 127, 0, 0, 1, 0, 7])
+        .await
+        .unwrap();
+    assert_eq!(read_all(&mut socks).await, "", "bad RSV closed connection");
+}

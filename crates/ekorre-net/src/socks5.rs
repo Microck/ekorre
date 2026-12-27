@@ -33,11 +33,13 @@ const IPV4: u8 = 1;
 const DOMAIN: u8 = 3;
 const IPV6: u8 = 4;
 
-/// Appends the address type, address and port. The name in a [`Target`] is at most 255 bytes.
-pub(crate) fn write_target(message: &mut Vec<u8>, target: &Target) {
+/// Appends the address type, address and port. Rejects names longer than 255 bytes instead of
+/// truncating their length byte.
+pub(crate) fn write_target(message: &mut Vec<u8>, target: &Target) -> io::Result<()> {
     match target {
         Target::Domain(name, _) => {
-            message.extend([DOMAIN, name.len() as u8]);
+            let len = u8::try_from(name.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+            message.extend([DOMAIN, len]);
             message.extend(name.as_bytes());
         }
         Target::Ip(address) => match address.ip() {
@@ -52,6 +54,7 @@ pub(crate) fn write_target(message: &mut Vec<u8>, target: &Target) {
         },
     }
     message.extend(target.port().to_be_bytes());
+    Ok(())
 }
 
 /// Reads what [`write_target`] writes.
@@ -77,12 +80,29 @@ pub(crate) async fn read_target(stream: &mut (impl AsyncRead + Unpin)) -> io::Re
 /// A datagram for a UDP relay: a header with the target, then the payload.
 pub(crate) fn udp_frame(target: &Target, payload: &[u8]) -> Vec<u8> {
     let mut frame = vec![0, 0, 0];
-    write_target(&mut frame, target);
+    write_target(&mut frame, target).expect("a Target name fits in 255 bytes");
     frame.extend(payload);
     frame
 }
 
-/// Two reserved bytes, then the fragment number. Ekorre drops fragments, as RFC 1928 allows.
+/// Two reserved bytes (`0x0000`), then the fragment number (`0x00`). Ekorre drops malformed or
+/// fragmented datagrams, as RFC 1928 requires.
 pub(crate) fn is_whole_datagram(frame: &[u8]) -> bool {
-    frame.len() > 4 && frame[2] == 0
+    frame.len() > 4 && frame[0] == 0 && frame[1] == 0 && frame[2] == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_datagram_rsv_and_domain_length() {
+        assert!(is_whole_datagram(&[0, 0, 0, 1, 127]));
+        assert!(!is_whole_datagram(&[1, 0, 0, 1, 127]));
+        assert!(!is_whole_datagram(&[0, 1, 0, 1, 127]));
+        assert!(!is_whole_datagram(&[0, 0, 1, 1, 127]));
+        let mut buf = Vec::new();
+        let long = Target::Domain("a".repeat(256), 80);
+        assert!(write_target(&mut buf, &long).is_err());
+    }
 }

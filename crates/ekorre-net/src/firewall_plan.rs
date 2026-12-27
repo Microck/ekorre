@@ -51,6 +51,10 @@ pub(crate) enum Remote {
     /// The resolvers of the network, for the names of proxies.
     Resolvers(Vec<IpAddr>),
     Lan,
+    /// Broadcast, RFC 1918, link-local, and CGNAT destinations for IPv4 DHCP.
+    DhcpV4,
+    /// All-DHCP-Relay-Agents-and-Servers multicast and link-local unicast for IPv6 DHCP.
+    DhcpV6,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +108,20 @@ const LAN: [(IpAddr, u8); 9] = [
     (v6(0xff02), 16),
 ];
 
+const DHCP_V4: [(IpAddr, u8); 6] = [
+    (v4(10, 0), 8),
+    (v4(100, 64), 10),
+    (v4(169, 254), 16),
+    (v4(172, 16), 12),
+    (v4(192, 168), 16),
+    (IpAddr::V4(Ipv4Addr::BROADCAST), 32),
+];
+
+const DHCP_V6: [(IpAddr, u8); 2] = [
+    (v6(0xfe80), 10),
+    (IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 1, 2)), 128),
+];
+
 const fn v4(first: u8, second: u8) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(first, second, 0, 0))
 }
@@ -121,6 +139,8 @@ impl Remote {
                 hosts.iter().map(|ip| (*ip, host_prefix(*ip))).collect()
             }
             Self::Lan => LAN.to_vec(),
+            Self::DhcpV4 => DHCP_V4.to_vec(),
+            Self::DhcpV6 => DHCP_V6.to_vec(),
         }
     }
 }
@@ -205,20 +225,25 @@ pub(crate) fn plan(policy: &FirewallPolicy, resolvers: &[IpAddr]) -> Vec<Rule> {
         }
         rules.push(Rule::new(Accept, Traffic::All).through(inside));
     }
-    rules.extend(
-        [
+    rules.extend([
+        Rule::new(
+            Accept,
             Traffic::Dhcp {
                 client: 68,
                 server: 67,
             },
+        )
+        .to(Remote::DhcpV4),
+        Rule::new(
+            Accept,
             Traffic::Dhcp {
                 client: 546,
                 server: 547,
             },
-            Traffic::Neighbours,
-        ]
-        .map(|traffic| Rule::new(Accept, traffic)),
-    );
+        )
+        .to(Remote::DhcpV6),
+        Rule::new(Accept, Traffic::Neighbours),
+    ]);
     if *policy == FirewallPolicy::SignIn {
         rules.extend([
             Rule::new(Accept, Traffic::To(TCP_AND_UDP, &[53])),
@@ -611,6 +636,17 @@ mod tests {
             assert_eq!(verdict(&rules, dhcp4), Prohibit, "not the DHCP client");
             let dhcp6 = udp("ff02::1:2", 547);
             assert_eq!(verdict(&rules, from_port(546, dhcp6)), Accept);
+            // Unicast DHCP renewals on local/CGNAT/link-local networks remain allowed.
+            for allowed in [udp("192.168.1.1", 67), udp("100.64.0.1", 67)] {
+                assert_eq!(verdict(&rules, from_port(68, allowed)), Accept);
+            }
+            assert_eq!(verdict(&rules, from_port(546, udp("fe80::1", 547))), Accept);
+            // Arbitrary public internet destinations on DHCP ports must be blocked.
+            assert_eq!(verdict(&rules, from_port(68, udp(SITE, 67))), Prohibit);
+            assert_eq!(
+                verdict(&rules, from_port(546, udp("2001:db8::7", 547))),
+                Prohibit
+            );
             // A neighbour that is already known is asked at its own address, which can be global.
             for to in ["ff02::1:ff00:7", "2001:db8::7"] {
                 assert_eq!(verdict(&rules, neighbour(to)), Accept, "{to}");

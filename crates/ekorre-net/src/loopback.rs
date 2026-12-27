@@ -128,8 +128,9 @@ impl Session {
         };
         tokio::select! {
             result = served => result,
-            // Fails when the owner of the route is gone, and then the server is going too.
-            _ = route.wait_for(|now| *now != upstream) => Ok(()),
+            // `changed()` tracks the channel version, so an A -> None -> A bounce still tears down
+            // connections started on the earlier route (and ends if the sender drops).
+            _ = route.changed() => Ok(()),
         }
     }
 
@@ -161,7 +162,9 @@ impl Session {
 
     /// `None` when the client was turned away.
     async fn accept_socks5(&self, client: &mut Client) -> io::Result<Option<(u8, Target)>> {
-        client.read_u8().await?;
+        if client.read_u8().await? != socks5::VERSION {
+            return Ok(None);
+        }
         let mut methods = vec![0; client.read_u8().await?.into()];
         client.read_exact(&mut methods).await?;
         // `tun2proxy` offers "no login" first. Taking the first offer would let in every program
@@ -178,12 +181,13 @@ impl Session {
         }
         client.write_all(&[socks5::VERSION, method]).await?;
         if let Access::Login(expected) = &self.access {
-            client.read_u8().await?;
+            let auth_version = client.read_u8().await?;
             let mut username = vec![0; client.read_u8().await?.into()];
             client.read_exact(&mut username).await?;
             let mut password = vec![0; client.read_u8().await?.into()];
             client.read_exact(&mut password).await?;
-            let is_valid = username == expected.username.as_bytes()
+            let is_valid = auth_version == socks5::LOGIN_VERSION
+                && username == expected.username.as_bytes()
                 && password == expected.password.expose().as_bytes();
             client
                 .write_all(&[socks5::LOGIN_VERSION, u8::from(!is_valid)])
@@ -194,6 +198,9 @@ impl Session {
         }
         let mut head = [0; 3];
         client.read_exact(&mut head).await?;
+        if head[0] != socks5::VERSION || head[2] != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         Ok(Some((head[1], socks5::read_target(client).await?)))
     }
 
@@ -258,7 +265,9 @@ impl Session {
             return answer_http(client, "400 Bad Request", "").await;
         };
         if let Access::Login(expected) = &self.access
-            && request.login != Some(http::basic_login(expected).as_str())
+            && !request
+                .login
+                .is_some_and(|login| http::matches_basic_login(login, expected))
         {
             let challenge = "Proxy-Authenticate: Basic realm=\"Ekorre\"\r\n";
             return answer_http(client, "407 Proxy Authentication Required", challenge).await;
@@ -355,7 +364,7 @@ fn unspecified() -> SocketAddr {
 
 async fn answer_socks5(client: &mut Client, code: u8, bound: SocketAddr) -> io::Result<()> {
     let mut reply = vec![socks5::VERSION, code, 0];
-    socks5::write_target(&mut reply, &Target::Ip(bound));
+    socks5::write_target(&mut reply, &Target::Ip(bound))?;
     client.write_all(&reply).await
 }
 

@@ -31,9 +31,12 @@ pub(crate) async fn read_head(stream: &mut (impl AsyncBufRead + Unpin)) -> io::R
 
 /// The status of an answer. `None` when it is not HTTP/1.
 pub(crate) fn status_of(head: &[u8]) -> Option<u16> {
-    let [_minor, b' ', rest @ ..] = head.strip_prefix(b"HTTP/1.")? else {
+    let [minor, b' ', rest @ ..] = head.strip_prefix(b"HTTP/1.")? else {
         return None;
     };
+    if !minor.is_ascii_digit() {
+        return None;
+    }
     let (code, after) = rest.split_first_chunk::<3>()?;
     // The first three digits of a longer number could look like an interim answer, and the program
     // would then wait for a real one.
@@ -59,9 +62,26 @@ pub(crate) fn basic_login(login: &Credentials) -> String {
     format!("Basic {}", base64::encode(login.as_bytes()))
 }
 
+/// Checks a `Proxy-Authorization` header against `expected` with RFC 7617 case-insensitive
+/// scheme matching.
+pub(crate) fn matches_basic_login(header: &str, expected: &Credentials) -> bool {
+    let Some((scheme, token)) = header.trim().split_once([' ', '\t']) else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return false;
+    }
+    let raw = format!("{}:{}", expected.username, expected.password.expose());
+    token.trim_matches([' ', '\t']) == base64::encode(raw.as_bytes())
+}
+
 /// The head of an answer with `Connection: close` in place of what the server says about the
 /// connection. That header is about the way to Ekorre, and the server does not know it.
+/// `101 Switching Protocols` is left untouched so protocol upgrades (such as WebSockets) work.
 pub(crate) fn with_close(head: &[u8]) -> Vec<u8> {
+    if status_of(head) == Some(101) {
+        return head.to_vec();
+    }
     const DROPPED: [&[u8]; 3] = [b"connection", b"keep-alive", b"proxy-connection"];
     let mut lines = head.split_inclusive(|byte| *byte == b'\n');
     let mut closing = lines.next().unwrap_or_default().to_vec();
@@ -106,12 +126,49 @@ pub(crate) enum Body {
     Chunked,
 }
 
+/// RFC 9110 §5.6.2 token characters (`tchar`).
+fn is_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+fn is_http1_version(version: &str) -> bool {
+    let bytes = version.as_bytes();
+    bytes.len() == 8 && bytes.starts_with(b"HTTP/1.") && bytes[7].is_ascii_digit()
+}
+
 impl<'a> ProxyRequest<'a> {
     pub(crate) fn parse(head: &'a str) -> Option<Self> {
-        let mut lines = head.trim_end_matches("\r\n").split("\r\n");
-        let mut words = lines.next()?.split(' ');
+        // Require strict CRLF framing so bare LF/CR cannot smuggle headers across the request line.
+        let head = head.strip_suffix("\r\n\r\n")?;
+        let mut lines = head.split("\r\n");
+        let request_line = lines.next()?;
+        if request_line.contains(['\r', '\n']) {
+            return None;
+        }
+        let mut words = request_line.split(' ');
         let (method, address, version) = (words.next()?, words.next()?, words.next()?);
-        if !version.starts_with("HTTP/1.") || words.next().is_some() {
+        if method.is_empty()
+            || !method.bytes().all(is_tchar)
+            || !is_http1_version(version)
+            || words.next().is_some()
+        {
             return None;
         }
         // The web server must read the same headers, or it could see another end of the request.
@@ -119,8 +176,7 @@ impl<'a> ProxyRequest<'a> {
             .map(|line| line.split_once(':'))
             .map(|header| {
                 header.filter(|(name, value)| {
-                    let is_name = |name: &str| name.bytes().all(|byte| byte.is_ascii_graphic());
-                    !name.is_empty() && is_name(name) && !value.contains(['\r', '\n'])
+                    !name.is_empty() && name.bytes().all(is_tchar) && !value.contains(['\r', '\n'])
                 })
             })
             .collect::<Option<_>>()?;
@@ -135,14 +191,31 @@ impl<'a> ProxyRequest<'a> {
                 forward: None,
             });
         }
-        let rest = address.strip_prefix("http://")?;
-        let path_start = rest.find(['/', '?']).unwrap_or(rest.len());
-        let (authority, path) = rest.split_at(path_start);
+        if address.len() < 7 || !address[..7].eq_ignore_ascii_case("http://") {
+            return None;
+        }
+        let rest = &address[7..];
+        let without_fragment = rest.split_once('#').map_or(rest, |(before, _)| before);
+        let path_start = without_fragment
+            .find(['/', '?'])
+            .unwrap_or(without_fragment.len());
+        let (authority, path) = without_fragment.split_at(path_start);
         let slash = if path.starts_with('/') { "" } else { "/" };
+        let hop_by_hop: Vec<&str> = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("connection"))
+            .flat_map(|(_, value)| value.split(','))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect();
         let mut head = format!("{method} {slash}{path} {version}\r\n");
         for (name, value) in &headers {
             let is_for_the_proxy = name.to_ascii_lowercase().starts_with("proxy-")
-                || name.eq_ignore_ascii_case("connection");
+                || name.eq_ignore_ascii_case("connection")
+                || name.eq_ignore_ascii_case("keep-alive")
+                || hop_by_hop
+                    .iter()
+                    .any(|listed| name.eq_ignore_ascii_case(listed));
             if !is_for_the_proxy {
                 head += &format!("{name}:{value}\r\n");
             }
@@ -158,15 +231,32 @@ impl<'a> ProxyRequest<'a> {
     }
 }
 
-/// `host:port`, where an IPv6 host has brackets.
+/// `host:port`, where an IPv6 host has brackets and port is `1..=65535`.
 fn split_authority(authority: &str, default_port: Option<u16>) -> Option<Target> {
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) if !port.ends_with(']') => (host, port.parse().ok()?),
-        _ => (authority, default_port?),
+    let parse_port = |text: &str| -> Option<u16> {
+        if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let port: u16 = text.parse().ok()?;
+        (port != 0).then_some(port)
     };
-    let host = match host.strip_prefix('[') {
-        Some(rest) => rest.strip_suffix(']')?,
-        None => host,
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let (addr, after) = rest.split_once(']')?;
+        // Bracketed host must be a valid IPv6 literal.
+        let _: std::net::Ipv6Addr = addr.parse().ok()?;
+        let port = match after {
+            "" => default_port?,
+            tail => parse_port(tail.strip_prefix(':')?)?,
+        };
+        (addr, port)
+    } else {
+        if authority.contains(['[', ']']) {
+            return None;
+        }
+        match authority.split_once(':') {
+            Some((host, port)) => (host, parse_port(port)?),
+            None => (authority, default_port?),
+        }
     };
     Target::named(host, port)
 }
@@ -244,9 +334,10 @@ async fn read_chunk_size(from: &mut (impl AsyncBufRead + Unpin)) -> io::Result<u
         .await?;
     line.strip_suffix(b"\r\n")
         .and_then(|line| std::str::from_utf8(line).ok())
+        .filter(|line| !line.contains('\r'))
         .and_then(|line| line.split(';').next())
-        .map(str::trim)
-        .filter(|size| size.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(|size| size.trim_matches([' ', '\t']))
+        .filter(|size| !size.is_empty() && size.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .and_then(|size| u64::from_str_radix(size, 16).ok())
         .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
@@ -312,11 +403,39 @@ mod tests {
             "GET / HTTP/1.1\r\n\r\n",
             "CONNECT example.com HTTP/1.1\r\n\r\n",
             "CONNECT exa\tmple.com:443 HTTP/1.1\r\n\r\n",
+            "CONNECT example.com:0 HTTP/1.1\r\n\r\n",
+            "CONNECT example.com:+443 HTTP/1.1\r\n\r\n",
+            "CONNECT 2001:db8::1:443 HTTP/1.1\r\n\r\n",
             "GET http://user@example.com/ HTTP/1.1\r\n\r\n",
             "GET http://example.com/ HTTP/2\r\n\r\n",
+            "GET http://example.com/ HTTP/1.x\r\n\r\n",
+            " http://example.com/ HTTP/1.1\r\n\r\n",
+            "GET http://example.com/a HTTP/1.1\nTransfer-Encoding: chunked\r\nHost: example.com\r\n\r\n",
+            "GET http://example.com/a HTTP/1.1\r\nBad(Name): 1\r\n\r\n",
             "\x16\x03\x01\r\n\r\n",
         ] {
             assert_eq!(ProxyRequest::parse(head), None, "{head:?}");
         }
+        assert_eq!(status_of(b"HTTP/1.x 200 OK\r\n"), None);
+    }
+
+    #[test]
+    fn handles_uppercase_scheme_fragments_hop_by_hop_and_101_upgrade() {
+        let head = concat!(
+            "GET HTTP://example.com/a?b=c#secret HTTP/1.1\r\n",
+            "Host: example.com\r\n",
+            "Connection: keep-alive, X-Hop\r\n",
+            "X-Hop: drop\r\n",
+            "Keep-Alive: timeout=5\r\n",
+            "Accept: */*\r\n\r\n",
+        );
+        let request = ProxyRequest::parse(head).unwrap();
+        let forward = request.forward.unwrap();
+        assert_eq!(
+            forward.head,
+            "GET /a?b=c HTTP/1.1\r\nHost: example.com\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+        );
+        let upgrade = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+        assert_eq!(with_close(upgrade), upgrade);
     }
 }

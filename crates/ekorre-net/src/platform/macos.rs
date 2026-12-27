@@ -110,8 +110,14 @@ impl PlatformNetwork for MacOs {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let mut to_pin = Vec::new();
+        let mut unique = Vec::new();
         for ip in upstreams.iter().copied().filter(|ip| !ip.is_loopback()) {
+            if !unique.contains(&ip) {
+                unique.push(ip);
+            }
+        }
+        let mut to_pin = Vec::new();
+        for ip in unique {
             // Only pin addresses that fall through to default, the tunnel, or a cached clone of
             // the default route. A LAN host or more specific route already beats `/1`.
             let Some((gateway, default_interface)) = default_route_info(ip.is_ipv6()).await else {
@@ -441,15 +447,42 @@ async fn restore_proxies(saved: &Path) -> io::Result<()> {
     let Some(old) = saved_settings::<Vec<OldProxy>>(saved)? else {
         return Ok(());
     };
+    let active: Option<Vec<String>> = run(NETWORK_SETUP, ["-listallnetworkservices"])
+        .await
+        .ok()
+        .map(|output| {
+            output
+                .lines()
+                .skip(1)
+                .map(|line| line.trim_start_matches('*').to_owned())
+                .collect()
+        });
+    let mut last_error = None;
     for proxy in &old {
+        // A removable interface (e.g., USB adapter) may have disappeared since proxies were saved.
+        if active
+            .as_ref()
+            .is_some_and(|services| !services.iter().any(|name| name == &proxy.service))
+        {
+            continue;
+        }
         let (service, kind) = (&proxy.service, &proxy.kind);
         if !proxy.server.is_empty() {
             let address = [&proxy.server, &proxy.port];
             let change = [&format!("-set{kind}"), service, address[0], address[1]];
-            run(NETWORK_SETUP, change).await?;
+            if let Err(error) = run(NETWORK_SETUP, change).await {
+                last_error = Some(error);
+                continue;
+            }
         }
         let state = if proxy.was_on { "on" } else { "off" };
-        run(NETWORK_SETUP, [&format!("-set{kind}state"), service, state]).await?;
+        if let Err(error) = run(NETWORK_SETUP, [&format!("-set{kind}state"), service, state]).await
+        {
+            last_error = Some(error);
+        }
+    }
+    if let Some(error) = last_error {
+        return Err(error);
     }
     fs::remove_file(saved)
 }
