@@ -307,6 +307,96 @@ fn events_are_passed_on_and_a_lost_daemon_can_come_back() {
     assert_eq!(host.receive()["outcome"]["error"]["code"], "internal");
     host.send(r#"{"id":3,"request":{"type":"hello","protocol":1}}"#);
     assert_eq!(host.receive()["outcome"]["ok"]["type"], "welcome");
+    // A bad-protocol Hello must fail without tearing down the active session.
+    host.send(r#"{"id":4,"request":{"type":"hello","protocol":99}}"#);
+    assert_eq!(
+        host.receive()["outcome"]["error"]["code"],
+        "protocol_mismatch"
+    );
+    host.send(r#"{"id":5,"request":{"type":"list_countries"}}"#);
+    assert_eq!(host.receive()["outcome"]["ok"]["type"], "countries");
+}
+
+#[test]
+fn pre_welcome_status_events_do_not_regress_welcome_snapshot() {
+    let folder = tempfile::tempdir().unwrap();
+    let socket = folder.path().join("ekorred.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&stream);
+        while let Ok(Some(ClientMessage { id, request })) = ipc::read_line(&mut reader) {
+            match request {
+                Request::Hello { protocol } => send(
+                    &stream,
+                    &ServerMessage::Response {
+                        id,
+                        outcome: Outcome::Ok(Response::Welcome {
+                            protocol,
+                            daemon_version: "0.1.0".into(),
+                            installs_updates: false,
+                        }),
+                    },
+                ),
+                Request::Subscribe => {
+                    send(
+                        &stream,
+                        &ServerMessage::Response {
+                            id,
+                            outcome: Outcome::Ok(Response::Done),
+                        },
+                    );
+                    // Stale event sent before the GetStatus reply.
+                    send(
+                        &stream,
+                        &ServerMessage::Event {
+                            event: Event::StatusChanged {
+                                status: Status::new(TunnelState::Disconnected {
+                                    blocking: false,
+                                    resume: None,
+                                }),
+                            },
+                        },
+                    );
+                }
+                Request::GetStatus => {
+                    send(
+                        &stream,
+                        &ServerMessage::Response {
+                            id,
+                            outcome: Outcome::Ok(Response::Status {
+                                status: Status::new(connected("SE")),
+                            }),
+                        },
+                    );
+                    // Fresh event sent after the GetStatus reply must still arrive.
+                    send(
+                        &stream,
+                        &ServerMessage::Event {
+                            event: Event::StatusChanged {
+                                status: Status::new(connected("DE")),
+                            },
+                        },
+                    );
+                }
+                _ => send(
+                    &stream,
+                    &ServerMessage::Response {
+                        id,
+                        outcome: Outcome::Ok(Response::Done),
+                    },
+                ),
+            }
+        }
+    });
+
+    let mut host = Host::start(&socket, &[ORIGIN]);
+    host.send(HELLO);
+    let welcome = host.receive();
+    assert_eq!(welcome["outcome"]["ok"]["desktop"]["country"], "SE");
+    let next = host.receive();
+    assert_eq!(next["event"]["type"], "desktop_changed");
+    assert_eq!(next["event"]["desktop"]["country"], "DE");
 }
 
 /// The rule that Mozilla's consent and the threat model rest on.

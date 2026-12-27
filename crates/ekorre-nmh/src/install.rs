@@ -1,10 +1,13 @@
 //! Writes, removes and checks the manifests that let a browser start this program.
 
 use std::{
-    fs,
+    fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -43,26 +46,33 @@ impl ExtensionIds {
 
 /// The published extension, and those that the installed manifests list.
 pub fn allowed_ids() -> ExtensionIds {
+    match Folders::from_environment() {
+        Ok(folders) => allowed_ids_in(Os::CURRENT, &folders),
+        Err(_) => ExtensionIds::with(Vec::new(), Vec::new()),
+    }
+}
+
+fn allowed_ids_in(os: Os, folders: &Folders) -> ExtensionIds {
     let (mut chromium, mut firefox) = (Vec::new(), Vec::new());
-    if let Ok(folders) = Folders::from_environment() {
-        for browser in Browser::value_variants() {
-            for scope in [Scope::User, Scope::System] {
-                let manifest = browser
-                    .location(Os::CURRENT, scope, &folders)
-                    .ok()
-                    .and_then(|location| Manifest::read(&location.manifest));
-                match manifest.map(|manifest| manifest.allowed) {
-                    Some(Allowed::Origins(origins)) => {
-                        chromium.extend(origins.iter().map(|origin| {
-                            origin
-                                .trim_start_matches("chrome-extension://")
-                                .trim_end_matches('/')
-                                .to_owned()
-                        }))
-                    }
-                    Some(Allowed::Extensions(ids)) => firefox.extend(ids),
-                    None => {}
+    for browser in Browser::value_variants() {
+        for scope in [Scope::User, Scope::System] {
+            let manifest = browser
+                .location(os, scope, folders)
+                .ok()
+                .and_then(|location| Manifest::read(&location.manifest));
+            match manifest.map(|manifest| manifest.allowed) {
+                Some(Allowed::Origins(origins)) => {
+                    chromium.extend(origins.iter().filter_map(|origin| {
+                        let id = origin
+                            .strip_prefix("chrome-extension://")?
+                            .strip_suffix('/')?;
+                        parse_chromium_id(id).ok()
+                    }));
                 }
+                Some(Allowed::Extensions(ids)) => {
+                    firefox.extend(ids.into_iter().filter(|id| parse_firefox_id(id).is_ok()));
+                }
+                None => {}
             }
         }
     }
@@ -81,17 +91,27 @@ pub fn parse_chromium_id(text: &str) -> Result<String, &'static str> {
 /// A Firefox add-on ID looks like an email address, or is a UUID in braces.
 pub fn parse_firefox_id(text: &str) -> Result<String, &'static str> {
     let is_word = |part: &str| {
-        part.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
     };
     let is_email = text
         .split_once('@')
-        .is_some_and(|(name, domain)| is_word(name) && !domain.is_empty() && is_word(domain));
+        .is_some_and(|(name, domain)| is_word(name) && is_word(domain));
     let is_uuid = text
         .strip_prefix('{')
         .and_then(|inner| inner.strip_suffix('}'))
         .is_some_and(|inner| {
-            inner.len() == 36 && inner.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+            let bytes = inner.as_bytes();
+            bytes.len() == 36
+                && bytes.iter().enumerate().all(|(index, &byte)| {
+                    if matches!(index, 8 | 13 | 18 | 23) {
+                        byte == b'-'
+                    } else {
+                        byte.is_ascii_hexdigit()
+                    }
+                })
         });
     if is_email || is_uuid {
         Ok(text.to_owned())
@@ -147,6 +167,27 @@ impl Manifest {
         let mut json = serde_json::to_string_pretty(self).expect("a manifest always serializes");
         json.push('\n');
         json
+    }
+
+    fn is_valid_for(&self, family: Family) -> bool {
+        if self.name != HOST_NAME || self.kind != "stdio" {
+            return false;
+        }
+        match (family, &self.allowed) {
+            (Family::Chromium, Allowed::Origins(origins)) => {
+                !origins.is_empty()
+                    && origins.iter().all(|origin| {
+                        origin
+                            .strip_prefix("chrome-extension://")
+                            .and_then(|rest| rest.strip_suffix('/'))
+                            .is_some_and(|id| parse_chromium_id(id).is_ok())
+                    })
+            }
+            (Family::Firefox, Allowed::Extensions(ids)) => {
+                !ids.is_empty() && ids.iter().all(|id| parse_firefox_id(id).is_ok())
+            }
+            _ => false,
+        }
     }
 }
 
@@ -278,11 +319,16 @@ impl Installer {
     pub fn status(&self, program: &Path, out: &mut impl Write) -> io::Result<bool> {
         let (targets, mut complete) = self.targets(out)?;
         for Target {
-            names, location, ..
+            names,
+            family,
+            location,
         } in targets
         {
             let state = match Manifest::read(&location.manifest) {
                 _ if !self.is_installed(&location) => "not installed. Run ekorre-nmh install",
+                Some(manifest) if !manifest.is_valid_for(family) => {
+                    "its manifest is invalid. Run ekorre-nmh install"
+                }
                 Some(manifest) if manifest.path == program => {
                     writeln!(out, "{names}: ready to pair")?;
                     continue;
@@ -309,11 +355,32 @@ impl Installer {
     fn write(&self, location: &Location, json: &str) -> io::Result<()> {
         let path = &location.manifest;
         let folder = path.parent().expect("a manifest is always in a folder");
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("manifest.json");
         fs::create_dir_all(folder)?;
-        // A browser may read at any time, so it must never see half a file.
-        let temporary = path.with_extension("json.new");
-        fs::write(&temporary, json)?;
-        fs::rename(&temporary, path)?;
+        // A browser may read at any time, so it must never see half a file, and concurrent
+        // installs must not collide on a shared temporary name.
+        let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let temporary = folder.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        if let Err(error) = file
+            .write_all(json.as_bytes())
+            .and_then(|()| file.sync_all())
+        {
+            drop(file);
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        drop(file);
+        if let Err(error) = fs::rename(&temporary, path) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
         #[cfg(windows)]
         if let Some(key) = &location.registry_key {
             crate::registry::set_default(self.scope, key, path)?;
@@ -507,8 +574,46 @@ mod tests {
         assert!(parse_chromium_id("chrome-extension://x").is_err());
         assert!(parse_firefox_id(FIREFOX_EXTENSION_ID).is_ok());
         assert!(parse_firefox_id("{0b7f3d0e-6c55-4a0b-8a53-3f5a3a1f2c11}").is_ok());
-        for bad in ["ekorre", "a@", "a b@c", "{nope}"] {
+        for bad in [
+            "ekorre",
+            "a@",
+            "@example.com",
+            "a b@c",
+            "{nope}",
+            "{------------------------------------}",
+            "{12345678123412341234123456789abc1234}",
+        ] {
             assert!(parse_firefox_id(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn status_rejects_tampered_manifest_and_allowed_ids_skips_invalid_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let chrome = installer(root.path(), &[Browser::Chrome]);
+        assert!(install(&chrome, &ExtensionIds::with(vec![], vec![])).0);
+
+        let tampered = json!({
+            "name": "wrong.host",
+            "description": "tampered",
+            "path": PROGRAM,
+            "type": "stdio",
+            "allowed_origins": [
+                format!("chrome-extension://{CHROMIUM_EXTENSION_ID}/"),
+                "chrome-extension://not-a-valid-id/"
+            ]
+        });
+        fs::write(
+            root.path().join(CHROME),
+            serde_json::to_string_pretty(&tampered).unwrap(),
+        )
+        .unwrap();
+
+        let (ready, text) = status(&chrome, PROGRAM);
+        assert!(!ready, "{text}");
+        assert!(text.contains("invalid"), "{text}");
+
+        let ids = allowed_ids_in(Os::Linux, &chrome.folders);
+        assert_eq!(ids.chromium, vec![CHROMIUM_EXTENSION_ID.to_owned()]);
     }
 }

@@ -161,11 +161,18 @@ pub fn countries(entries: &[CountryEntry]) -> String {
             vec![code, name.into(), entry.sources.to_string(), note.into()]
         })
         .collect();
-    let mut text = table(&["CODE", "COUNTRY", "PROXIES", ""], &rows);
+    let mut text = if rows.is_empty() {
+        String::new()
+    } else {
+        table(&["CODE", "COUNTRY", "PROXIES", ""], &rows)
+    };
     // More than 200 rows would bury the ones that the user set up.
     if let Some(entry) = entries.iter().find(|entry| entry.on_request) {
+        if !text.is_empty() {
+            text.push('\n');
+        }
         text.push_str(&format!(
-            "\nEvery other country works too. Ekorre asks the provider for it (proxies: {}).\n",
+            "Every other country works too. Ekorre asks the provider for it (proxies: {}).\n",
             entry.sources
         ));
     }
@@ -383,11 +390,18 @@ SE    Sweden                      12       exit IP mapped to another country
             on_request: true,
             ..entry(Some(code("DE")), 2, false)
         };
-        let text = countries(&[asked, entry(Some(code("IL")), 2, false)]);
+        let text = countries(&[asked.clone(), entry(Some(code("IL")), 2, false)]);
         assert!(!text.contains("Germany"), "{text}");
         assert!(
             text.ends_with("Ekorre asks the provider for it (proxies: 2).\n"),
             "{text}"
+        );
+        // When every entry is on_request, omit the empty table header.
+        let only_on_request = countries(&[asked]);
+        assert!(!only_on_request.contains("CODE"), "{only_on_request}");
+        assert_eq!(
+            only_on_request,
+            "Every other country works too. Ekorre asks the provider for it (proxies: 2).\n"
         );
     }
 
