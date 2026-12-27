@@ -517,6 +517,10 @@ pub const SCENES: &[Scene] = &[
         online(s, connected(s.now, Mode::Tunnel));
         s.pages = vec![Page::Settings, Page::About];
         s.updates.found = Found::Newer("9.10.2".to_owned());
+        // On macOS only the app can put a new one in its place.
+        if cfg!(target_os = "macos") {
+            s.setup = Setup::Ready { is_installed: true };
+        }
     }),
     ("update-by-hand", |s| {
         scene(s, "update-available");
