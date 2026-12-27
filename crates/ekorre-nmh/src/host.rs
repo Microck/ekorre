@@ -68,22 +68,30 @@ pub fn serve(
     while let Some(ExtensionMessage { id, request }) = nmh::read_message(&mut input)? {
         let outcome = match (request, &session) {
             (ExtensionRequest::Hello { protocol }, _) => {
-                // The extension repeats `hello` to reach a daemon that has come back. End the old
-                // session first, so that its leases do not outlive it.
-                drop(session.take());
-                match Session::open(protocol, address) {
-                    Ok((opened, events, desktop)) => {
-                        let welcome = HostResponse::Welcome {
-                            protocol: NMH_PROTOCOL_VERSION,
-                            desktop,
-                        };
-                        browser.reply(id, HostOutcome::Ok(welcome))?;
-                        // Only now, because events must follow the reply.
-                        browser.forward(events, desktop, Arc::clone(&opened.closing));
-                        session = Some(opened);
-                        continue;
+                if protocol != NMH_PROTOCOL_VERSION {
+                    Err(ipc_error(
+                        ErrorCode::ProtocolMismatch,
+                        "The extension and the desktop app have different versions. Update both.",
+                    ))
+                } else {
+                    // The extension repeats `hello` to reach a daemon that has come back. End the
+                    // old session only after validating the protocol so a bad Hello cannot kill an
+                    // active session and its leases.
+                    drop(session.take());
+                    match Session::open(protocol, address) {
+                        Ok((opened, events, desktop)) => {
+                            let welcome = HostResponse::Welcome {
+                                protocol: NMH_PROTOCOL_VERSION,
+                                desktop,
+                            };
+                            browser.reply(id, HostOutcome::Ok(welcome))?;
+                            // Only now, because events must follow the reply.
+                            browser.forward(events, desktop, Arc::clone(&opened.closing));
+                            session = Some(opened);
+                            continue;
+                        }
+                        Err(error) => Err(error),
                     }
-                    Err(error) => Err(error),
                 }
             }
             (_, None) => Err(ipc_error(
@@ -142,9 +150,11 @@ impl Session {
                 "The extension and the desktop app have different versions. Update both.",
             ));
         }
-        let (client, events) = Client::connect(address).map_err(describe)?;
+        let (client, mut events) = Client::connect(address).map_err(describe)?;
         client.subscribe().map_err(describe)?;
-        let desktop = desktop_status(&client.status().map_err(describe)?);
+        // Drop any event received on the wire before the `GetStatus` reply so stale pre-Welcome
+        // state cannot overwrite the snapshot delivered in `Welcome`.
+        let desktop = desktop_status(&client.status_synced(&mut events).map_err(describe)?);
         let session = Self {
             client,
             closing: Arc::new(AtomicBool::new(false)),

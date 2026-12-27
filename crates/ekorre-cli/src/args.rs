@@ -266,9 +266,10 @@ fn session() -> impl TypedValueParser<Value = SessionMode> {
     })
 }
 
-/// Reads "50GB" in the decimal units that providers bill in.
+/// Reads "50GB" in the decimal units that providers bill in, with exact integer arithmetic.
 fn parse_cap(text: &str) -> Result<Cap, &'static str> {
     const PROBLEM: &str = "use a size such as 500MB, 50GB or 1.5TB, or off";
+    const MAX_BYTES: u128 = 1_000_000_000_000_000;
     if text.eq_ignore_ascii_case("off") {
         return Ok(Cap(None));
     }
@@ -276,23 +277,41 @@ fn parse_cap(text: &str) -> Result<Cap, &'static str> {
         .find(|c: char| !c.is_ascii_digit() && c != '.')
         .ok_or(PROBLEM)?;
     let (number, unit) = text.split_at(digits_end);
-    let unit: f64 = match unit.trim().to_ascii_uppercase().as_str() {
-        "MB" => 1e6,
-        "GB" => 1e9,
-        "TB" => 1e12,
+    let exp: u32 = match unit.trim().to_ascii_uppercase().as_str() {
+        "MB" => 6,
+        "GB" => 9,
+        "TB" => 12,
         _ => return Err(PROBLEM),
     };
-    let bytes = number.parse::<f64>().map_err(|_| PROBLEM)? * unit;
-    // Whole bytes up to a petabyte are exact in an `f64`.
-    if !(1.0..=1e15).contains(&bytes) {
+    let (whole_str, frac_str) = match number.split_once('.') {
+        Some((whole, frac)) if !frac.contains('.') => (whole, frac),
+        Some(_) => return Err(PROBLEM),
+        None => (number, ""),
+    };
+    if whole_str.is_empty() && frac_str.is_empty() {
         return Err(PROBLEM);
     }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the range is checked above"
-    )]
-    Ok(Cap(Some(bytes as u64)))
+    let whole: u128 = if whole_str.is_empty() {
+        0
+    } else {
+        whole_str.parse().map_err(|_| PROBLEM)?
+    };
+    let scale = 10_u128.pow(exp);
+    let whole_bytes = whole.checked_mul(scale).ok_or(PROBLEM)?;
+    let take = frac_str.len().min(exp as usize);
+    let frac_prefix: u128 = if take == 0 {
+        0
+    } else {
+        frac_str[..take].parse().map_err(|_| PROBLEM)?
+    };
+    let frac_bytes = frac_prefix
+        .checked_mul(10_u128.pow(exp - take as u32))
+        .ok_or(PROBLEM)?;
+    let bytes = whole_bytes.checked_add(frac_bytes).ok_or(PROBLEM)?;
+    if !(1..=MAX_BYTES).contains(&bytes) {
+        return Err(PROBLEM);
+    }
+    Ok(Cap(Some(u64::try_from(bytes).map_err(|_| PROBLEM)?)))
 }
 
 fn parse_auto_connect(text: &str) -> Result<AutoConnect, String> {
@@ -400,6 +419,7 @@ mod tests {
             ("50GB", 50_000_000_000),
             ("1.5TB", 1_500_000_000_000),
             ("500 mb", 500_000_000),
+            ("128.01MB", 128_010_000),
         ] {
             assert_eq!(parse_cap(text), Ok(Cap(Some(bytes))), "{text}");
         }

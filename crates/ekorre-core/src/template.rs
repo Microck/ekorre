@@ -315,6 +315,20 @@ impl ProviderTemplate {
         self.uses(Placeholder::Port)
     }
 
+    /// Whether the form for `session` and `scheme` uses `{port}`.
+    pub fn uses_port_for(&self, session: SessionMode, scheme: Scheme) -> bool {
+        let form = match session {
+            SessionMode::Rotating => &self.rotating,
+            SessionMode::Sticky => match self.sticky.as_ref() {
+                Some(sticky) => sticky,
+                None => return false,
+            },
+        };
+        [form.endpoint_for(scheme), &form.username, &form.password]
+            .into_iter()
+            .any(|text| uses(text, Placeholder::Port))
+    }
+
     fn uses(&self, placeholder: Placeholder) -> bool {
         self.rotating.uses(placeholder)
             || self

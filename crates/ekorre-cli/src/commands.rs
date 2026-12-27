@@ -247,9 +247,10 @@ fn status_changes(events: Events) -> impl Iterator<Item = Status> {
 }
 
 fn watch(address: &IpcAddress, as_json: bool, out: &mut impl Write) -> Result<Finished, Failure> {
-    let (client, events) = Client::connect(address)?;
+    let (client, mut events) = Client::connect(address)?;
     client.subscribe()?;
-    for status in std::iter::once(client.status()?).chain(status_changes(events)) {
+    let current = client.status_synced(&mut events)?;
+    for status in std::iter::once(current).chain(status_changes(events)) {
         let text = format!("{}\n", output::headline(&status.state));
         show(out, as_json, &text, &Response::Status { status })?;
         out.flush()?;
@@ -264,16 +265,18 @@ fn change_connection(
     as_json: bool,
     out: &mut impl Write,
 ) -> Result<Finished, Failure> {
-    let (client, events) = Client::connect(address)?;
+    let (client, mut events) = Client::connect(address)?;
     // Before the request, or the last event could be missed.
     client.subscribe()?;
     match target {
         Some(country) => client.connect_to(country)?,
         None => client.disconnect()?,
     }
-    // The state may be final already, and then no event follows.
-    let current = client.status()?;
+    // The state may be final already, and then no event follows. Any event that arrived on the
+    // wire before `GetStatus` replied belongs to an earlier state and is skipped.
+    let current = client.status_synced(&mut events)?;
     let mut started = None;
+    let mut disconnecting = false;
     for status in std::iter::once(current).chain(status_changes(events)) {
         let is_target = target.is_some() && status.state.country() == target;
         match &status.state {
@@ -292,15 +295,21 @@ fn change_connection(
                 show_status(out, status, as_json)?;
                 return Ok(Finished::Done);
             }
+            TunnelState::Disconnecting if target.is_none() => disconnecting = true,
             TunnelState::Connecting { .. } if is_target => started = target,
-            // Events from before this command can still arrive, so another state means that
-            // someone else took over only after this attempt began.
+            // Events from before this command were drained above; once this attempt or disconnect
+            // is in progress, another state means another client took over.
             _ => {
                 if let Some(target) = started {
                     return Err(fail(format!(
                         "another Ekorre window or command stopped the connection to {}",
                         target.name()
                     )));
+                }
+                if disconnecting {
+                    return Err(fail(
+                        "another Ekorre window or command started a new connection",
+                    ));
                 }
             }
         }
@@ -422,18 +431,24 @@ fn add_account(
             template.name
         )));
     }
-    if template.uses_port() && arguments.port.is_none() {
+    if template.uses_port_for(session, scheme) && arguments.port.is_none() {
         return Err(fail(format!(
             "{} needs a port. Pass it with --port",
             template.name
         )));
+    }
+    let mut countries = Vec::new();
+    for country in arguments.country {
+        if !countries.contains(&country) {
+            countries.push(country);
+        }
     }
     let spec = AccountSpec {
         template,
         scheme,
         username: arguments.username,
         port: arguments.port,
-        countries: arguments.country,
+        countries,
         session,
     };
     // Check before asking for a password. The service runs the same check.

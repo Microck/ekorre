@@ -39,7 +39,16 @@ pub struct Client {
 
 /// Events in the order the daemon sent them. Ends when the connection does. Nothing arrives before
 /// [`Client::subscribe`].
-pub struct Events(mpsc::Receiver<Event>);
+pub struct Events {
+    receiver: mpsc::Receiver<(u64, Event)>,
+    min_seq: u64,
+}
+
+impl Events {
+    fn discard_through(&mut self, seq: u64) {
+        self.min_seq = self.min_seq.max(seq);
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -91,12 +100,15 @@ fn say_hello(mut stream: &Stream) -> Result<(String, bool, Vec<u8>), ClientError
     }
 }
 
+type ReplySender = mpsc::Sender<(u64, Outcome)>;
+
 struct Connection {
     stream: Stream,
     /// The last request ID. Held while writing, so that two messages never mix.
     last_id: Mutex<u64>,
-    /// Who waits for which reply. `None` once the connection has ended.
-    waiting: Mutex<Option<HashMap<u64, mpsc::Sender<Outcome>>>>,
+    /// Who waits for which reply, paired with the event sequence number observed on the wire
+    /// when that reply arrived. `None` once the connection has ended.
+    waiting: Mutex<Option<HashMap<u64, ReplySender>>>,
     client_dropped: AtomicBool,
 }
 
@@ -130,7 +142,13 @@ impl Client {
             daemon_version,
             installs_updates,
         };
-        Ok((client, Events(events)))
+        Ok((
+            client,
+            Events {
+                receiver: events,
+                min_seq: 0,
+            },
+        ))
     }
 
     /// The release that the daemon belongs to, such as "0.1.0". An update of the app can leave an
@@ -146,11 +164,15 @@ impl Client {
 
     /// Sends a request and waits for its reply.
     pub fn call(&self, request: Request) -> Result<Response, ClientError> {
+        self.call_with_seq(request).map(|(response, _)| response)
+    }
+
+    fn call_with_seq(&self, request: Request) -> Result<(Response, u64), ClientError> {
         let (sender, reply) = mpsc::channel();
         self.connection.send(request, sender)?;
         match reply.recv() {
-            Ok(Outcome::Ok(response)) => Ok(response),
-            Ok(Outcome::Error(error)) => Err(ClientError::Refused(error)),
+            Ok((seq, Outcome::Ok(response))) => Ok((response, seq)),
+            Ok((_, Outcome::Error(error))) => Err(ClientError::Refused(error)),
             Err(mpsc::RecvError) => Err(ClientError::Disconnected),
         }
     }
@@ -175,6 +197,19 @@ impl Client {
 
     pub fn status(&self) -> Result<Status, ClientError> {
         ask!(self, Request::GetStatus, Response::Status { status } => status)
+    }
+
+    /// Reads the current status and discards any events received on the wire before that reply,
+    /// without dropping events that arrive after the reply.
+    pub fn status_synced(&self, events: &mut Events) -> Result<Status, ClientError> {
+        let (response, seq) = self.call_with_seq(Request::GetStatus)?;
+        match response {
+            Response::Status { status } => {
+                events.discard_through(seq);
+                Ok(status)
+            }
+            _ => Err(ClientError::UnexpectedReply),
+        }
     }
 
     /// Returns when the attempt has begun, not when it has succeeded.
@@ -310,12 +345,17 @@ impl Iterator for Events {
     type Item = Event;
 
     fn next(&mut self) -> Option<Event> {
-        self.0.recv().ok()
+        loop {
+            let (seq, event) = self.receiver.recv().ok()?;
+            if seq > self.min_seq {
+                return Some(event);
+            }
+        }
     }
 }
 
 impl Connection {
-    fn send(&self, request: Request, reply: mpsc::Sender<Outcome>) -> Result<(), ClientError> {
+    fn send(&self, request: Request, reply: ReplySender) -> Result<(), ClientError> {
         let mut last_id = lock(&self.last_id);
         *last_id += 1;
         let id = *last_id;
@@ -331,8 +371,9 @@ impl Connection {
     }
 
     /// Hands out messages until the connection ends, breaks the protocol, or loses its client.
-    fn read(&self, leftover: Vec<u8>, events: &mpsc::Sender<Event>) {
+    fn read(&self, leftover: Vec<u8>, events: &mpsc::Sender<(u64, Event)>) {
         let mut reader = BufReader::new(Cursor::new(leftover).chain(&self.stream));
+        let mut event_seq = 0_u64;
         while let Ok::<_, FrameError>(Some(message)) = read_line(&mut reader) {
             if self.client_dropped.load(Ordering::Acquire) {
                 return;
@@ -344,11 +385,14 @@ impl Connection {
                         .and_then(|calls| calls.remove(&id));
                     if let Some(caller) = caller {
                         // The caller always waits, except for the last request of a dropped client.
-                        let _ = caller.send(outcome);
+                        let _ = caller.send((event_seq, outcome));
                     }
                 }
                 // The user of this client may not want events.
-                ServerMessage::Event { event } => drop(events.send(event)),
+                ServerMessage::Event { event } => {
+                    event_seq += 1;
+                    drop(events.send((event_seq, event)));
+                }
             }
         }
     }

@@ -227,6 +227,86 @@ fn disconnect_waits_for_the_end() {
     assert_eq!((ran.code, ran.err.as_str()), (0, ""));
     assert_eq!(ran.out, "Disconnected\nProtection  none\n");
     assert_eq!(daemon.request(), Request::Disconnect);
+
+    // If another client starts connecting while disconnecting, exit with an error instead of hanging.
+    let hijacked = Daemon::start(|request| match request {
+        Request::GetStatus => Reaction(
+            Outcome::Ok(status(TunnelState::Disconnecting)),
+            vec![connecting("DE")],
+        ),
+        _ => Response::Done.into(),
+    });
+    let ran = hijacked.run(&["disconnect"], "");
+    assert_eq!(ran.code, 1, "{ran:?}");
+    assert!(ran.err.contains("started a new connection"), "{ran:?}");
+}
+
+#[test]
+fn connect_ignores_stale_events_sent_before_status_snapshot() {
+    let blocked = TunnelState::Blocked {
+        country: code("SE"),
+        mode: Mode::Tunnel,
+        reason: BlockReason::UpstreamFailed {
+            failure: UpstreamFailure::AuthRejected,
+        },
+        retry_at: None,
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let socket = folder.path().join("ekorred.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&stream);
+        let send = |message: ServerMessage| {
+            let _ = (&stream).write_all(&ipc::encode_line(&message).unwrap());
+        };
+        while let Ok(Some(ClientMessage { id, request })) = ipc::read_line(&mut reader) {
+            match request {
+                Request::Hello { protocol } => send(ServerMessage::Response {
+                    id,
+                    outcome: Outcome::Ok(Response::Welcome {
+                        protocol,
+                        daemon_version: "0.1.0".into(),
+                        installs_updates: false,
+                    }),
+                }),
+                Request::Subscribe => {
+                    send(ServerMessage::Response {
+                        id,
+                        outcome: Outcome::Ok(Response::Done),
+                    });
+                    // Stale Blocked event from an earlier attempt arrives before Connect/GetStatus.
+                    send(ServerMessage::Event {
+                        event: Event::StatusChanged {
+                            status: Status::new(blocked.clone()),
+                        },
+                    });
+                }
+                Request::Connect { .. } => send(ServerMessage::Response {
+                    id,
+                    outcome: Outcome::Ok(Response::Done),
+                }),
+                Request::GetStatus => {
+                    send(ServerMessage::Response {
+                        id,
+                        outcome: Outcome::Ok(status(connecting("SE"))),
+                    });
+                    send(ServerMessage::Event {
+                        event: Event::StatusChanged {
+                            status: Status::new(connected("SE")),
+                        },
+                    });
+                }
+                _ => send(ServerMessage::Response {
+                    id,
+                    outcome: Outcome::Ok(Response::Done),
+                }),
+            }
+        }
+    });
+    let ran = run(&socket, &["connect", "SE"], "");
+    assert_eq!(ran.code, 0, "{ran:?}");
+    assert!(ran.out.starts_with("Connected to Sweden\n"), "{ran:?}");
 }
 
 #[test]
@@ -591,6 +671,52 @@ fn an_account_without_a_login_asks_for_none_and_does_not_wait_for_stdin() {
     assert_eq!(account.spec.username, "");
     assert_eq!(account.spec.port, Some(7000));
     assert_eq!(account.password.expose(), "");
+}
+
+#[test]
+fn rotating_account_skips_sticky_only_port_and_deduplicates_countries() {
+    let daemon = Daemon::start(|_| {
+        Response::SourceAdded {
+            source: SourceId(SOURCE.parse().unwrap()),
+        }
+        .into()
+    });
+    let mut template = provider_presets().remove(0);
+    template.name = "SplitPort".into();
+    template.documented_ports.clear();
+    template.rotating.endpoint = "gate.example.com:8080".into();
+    template.rotating.username = "{username}-cc-{country}".into();
+    template.rotating.password = "{password}".into();
+    let mut sticky = template.rotating.clone();
+    sticky.endpoint = "gate.example.com:{port}".into();
+    sticky.username = "{username}-cc-{country}-sess-{session}".into();
+    template.sticky = Some(sticky);
+
+    let file = daemon.path("split-port.json");
+    fs::write(&file, serde_json::to_string(&template).unwrap()).unwrap();
+    let ran = daemon.run(
+        &[
+            "account",
+            "add",
+            "--template-file",
+            file.to_str().unwrap(),
+            "--username",
+            "alice",
+            "--session",
+            "rotating",
+            "--country",
+            "SE,DE,SE",
+        ],
+        "s3cret
+",
+    );
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let Request::AddAccount { account } = daemon.request() else {
+        panic!("the account must arrive");
+    };
+    assert_eq!(account.spec.session, SessionMode::Rotating);
+    assert_eq!(account.spec.port, None);
+    assert_eq!(account.spec.countries, [code("SE"), code("DE")]);
 }
 
 #[test]
