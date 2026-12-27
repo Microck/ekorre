@@ -13,6 +13,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - **Update check without a proxy:** Ekorre can now look for updates while disconnected, and then asks GitHub directly. While connected it still uses only your proxy, and while it blocks your traffic it does not check. You can turn the daily check off.
 
+### Fixed
+
+- **Windows without the Visual C++ runtime:** Ekorre now starts and installs on a fresh Windows. Before, the installer failed if no other program had added Microsoft's Visual C++ runtime.
+
 ## [0.4.0] - 2026-12-26
 
 ### Added

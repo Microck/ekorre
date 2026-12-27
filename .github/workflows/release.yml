@@ -192,6 +192,11 @@ jobs:
           $ver = "${{ needs.verify-version.outputs.version }}"
           $prefix = "ekorre-$ver-windows-${{ matrix.arch }}"
           $binDir = "target\${{ matrix.target }}\release"
+          # The build machines have the Visual C++ runtime, and a fresh Windows does not.
+          foreach ($program in 'ekorred', 'ekorre', 'ekorre-nmh', 'ekorre-ui') {
+            $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$binDir\$program.exe"))
+            if ($text -match '(?i)(vcruntime|msvcp)\d+\w*\.dll') { throw "$program.exe needs $($Matches[0])" }
+          }
           $stage = Join-Path "dist-stage" $prefix
           New-Item -ItemType Directory -Force $stage, "dist\windows", (Join-Path $stage "licenses") | Out-Null
           Copy-Item "$binDir\ekorred.exe", "$binDir\ekorre.exe", "$binDir\ekorre-nmh.exe", "$binDir\ekorre-ui.exe" $stage
