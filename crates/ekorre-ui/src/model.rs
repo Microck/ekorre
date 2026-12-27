@@ -852,6 +852,7 @@ impl State {
 
     fn update_failed(&mut self, reason: &str, tx: &mut Tx) {
         self.updates.installing = false;
+        self.service.undo_update();
         self.fail(format!("{} {reason}", failed(&Task::InstallUpdate)), tx);
     }
 

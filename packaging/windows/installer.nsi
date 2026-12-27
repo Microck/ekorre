@@ -38,6 +38,7 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (c) 2026 Microck"
 
 Var IsUpdate
 Var Previous
+Var FilesFailed
 
 ; Programs that run cannot be overwritten, but they can be moved. So the window and the browser's
 ; native host stay open during an update, and the window starts the new version by itself.
@@ -118,13 +119,20 @@ Section "Ekorre"
   ${EndIf}
 
   SetOutPath "$INSTDIR"
+  ClearErrors
   File /r "${STAGE}\*.*"
+  StrCpy $FilesFailed 0
+  ${If} ${Errors}
+  ${AndIf} $IsUpdate == 1
+    ; A silent installer skips a file that it cannot write, and says nothing. An update moved the
+    ; programs that run, so here that is always a failure.
+    StrCpy $FilesFailed 1
+  ${EndIf}
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Ekorre.lnk" "$INSTDIR\ekorre-ui.exe" "" "$INSTDIR\ekorre-ui.exe" 0
 
   WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayName" "Ekorre"
-  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKLM "${UNINSTALL_KEY}" "Publisher" "Microck"
   WriteRegStr HKLM "${UNINSTALL_KEY}" "URLInfoAbout" "https://ekorre.micr.dev"
   WriteRegStr HKLM "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
@@ -139,8 +147,11 @@ Section "Ekorre"
   ${If} $IsUpdate == 1
     StrCpy $1 "-KeepUsers"
   ${EndIf}
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install-service.ps1" $1'
-  Pop $0
+  StrCpy $0 1
+  ${If} $FilesFailed == 0
+    nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install-service.ps1" $1'
+    Pop $0
+  ${EndIf}
   ${If} $0 != "0"
   ${AndIf} $IsUpdate == 1
     ; The version from before works, and the user may have no network without a service.
@@ -153,6 +164,7 @@ Section "Ekorre"
     MessageBox MB_OK|MB_ICONSTOP "Ekorre could not install its background service. Click Show details to see why." /SD IDOK
     Abort "The background service was not installed."
   ${EndIf}
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   Call DeletePrevious
 SectionEnd
 

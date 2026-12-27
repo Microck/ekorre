@@ -269,7 +269,7 @@ fn each_method_takes_only_the_reply_to_its_own_request() {
                 Request::CloseLease { lease } => client.close_lease(lease),
                 Request::CheckForUpdate => client.check_for_update().map(drop),
                 Request::PrepareUpdate => client.prepare_update().map(drop),
-                Request::InstallUpdate => client.install_update(),
+                Request::InstallUpdate { version } => client.install_update(version),
             }
         };
         send().unwrap();

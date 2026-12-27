@@ -219,12 +219,18 @@ impl Service {
     pub fn install_update(&self) {
         self.reply_with(Task::InstallUpdate, |service| {
             let client = service.client()?;
-            if let Some(app) = client.prepare_update().map_err(explain)? {
+            let (version, app) = client.prepare_update().map_err(explain)?;
+            if let Some(app) = app {
                 setup::replace_app(&app)?;
             }
-            client.install_update().map_err(explain)?;
+            client.install_update(version).map_err(explain)?;
             Ok(Reply::Done)
         });
+    }
+
+    /// Puts the old app back after an update that failed, because its service is the old one too.
+    pub fn undo_update(&self) {
+        spawn("ekorre-undo", setup::restore_app);
     }
 
     pub fn pick_window(&self, owner: std::sync::Weak<()>) {

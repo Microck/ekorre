@@ -107,6 +107,9 @@ pub fn run(change: Change) -> Result<Outcome, String> {
     as_root(change, &app, &hash)
 }
 
+const NEW_APP: &str = ".Ekorre-new.app";
+const OLD_APP: &str = ".Ekorre-old.app";
+
 /// Puts a newer app in the place of this one, which goes on running until it starts again. The app
 /// belongs to the user, so the service, which has every right, stays out of the user's folders.
 pub fn replace_app(new: &Path) -> Result<(), String> {
@@ -120,10 +123,36 @@ pub fn replace_app(new: &Path) -> Result<(), String> {
     })
 }
 
+/// Takes [`replace_app`] back. Does nothing when there is no app from before.
+pub fn restore_app() {
+    if let Some(app) = app() {
+        // Without the old app the new one stays, and it can update the service by itself.
+        let _ = put_back(&app);
+    }
+}
+
+/// Deletes the app from before an update. This one runs, so nobody needs that any more.
+pub fn forget_old_app() {
+    if let Some(app) = app() {
+        let _ = fs::remove_dir_all(app.with_file_name(OLD_APP));
+    }
+}
+
+fn put_back(app: &Path) -> io::Result<()> {
+    let old = app.with_file_name(OLD_APP);
+    if !old.exists() {
+        return Ok(());
+    }
+    let new = app.with_file_name(NEW_APP);
+    fs::rename(app, &new)?;
+    fs::rename(&old, app)?;
+    fs::remove_dir_all(&new)
+}
+
 fn swap(new: &Path, app: &Path) -> io::Result<()> {
     // Beside the app, because only a move within one disk happens in one step. The dot hides them.
-    let copy = app.with_file_name(".Ekorre-new.app");
-    let old = app.with_file_name(".Ekorre-old.app");
+    let copy = app.with_file_name(NEW_APP);
+    let old = app.with_file_name(OLD_APP);
     for left_over in [&copy, &old] {
         if left_over.exists() {
             fs::remove_dir_all(left_over)?;
@@ -143,8 +172,6 @@ fn swap(new: &Path, app: &Path) -> io::Result<()> {
         fs::rename(&old, app)?;
         return Err(error);
     }
-    // Only the space is lost when this fails, and the next update tries again.
-    let _ = fs::remove_dir_all(&old);
     Ok(())
 }
 
@@ -335,11 +362,17 @@ mod tests {
         swap(&new, &app).unwrap();
         assert_eq!(fs::read(app.join("Contents/version")).unwrap(), b"new");
         assert!(!app.join("Contents/gone-in-the-new-one").exists());
+        // The update of the service can still fail.
+        put_back(&app).unwrap();
+        assert_eq!(fs::read(app.join("Contents/version")).unwrap(), b"old");
+        assert!(app.join("Contents/gone-in-the-new-one").exists());
         let left = fs::read_dir(folder.path().join("Applications")).unwrap();
         assert_eq!(left.count(), 1);
+        put_back(&app).unwrap();
+        assert_eq!(fs::read(app.join("Contents/version")).unwrap(), b"old");
 
         assert!(swap(&folder.path().join("missing"), &app).is_err());
-        assert_eq!(fs::read(app.join("Contents/version")).unwrap(), b"new");
+        assert_eq!(fs::read(app.join("Contents/version")).unwrap(), b"old");
     }
 
     #[test]

@@ -58,6 +58,11 @@ fn asked_through(proxy: &TestProxy) -> usize {
     requests.iter().filter(|to| *to == GITHUB).count()
 }
 
+fn install(version: &str) -> Request {
+    let version = version.to_owned();
+    Request::InstallUpdate { version }
+}
+
 fn found() -> Response {
     let version = VERSION.to_owned();
     Response::LatestRelease { version }
@@ -175,13 +180,16 @@ async fn a_signed_release_is_fetched_and_its_installer_runs() {
     let daemon = Daemon::start_with(TestPlatform::default(), updates()).await;
     let mut session = daemon.connect();
     assert!(session.client.installs_updates());
-    let error = session.refusal(Request::InstallUpdate);
+    let error = session.refusal(install(VERSION));
     assert_eq!(error.message, "No update is ready.");
 
     // Everything takes the same way as the check: directly here, and through the proxy below.
     let server = release(SCRIPT, SUMS).await;
     daemon.platform.route_direct(GITHUB, server);
-    let ready = Response::UpdateReady { app: None };
+    let ready = Response::UpdateReady {
+        version: VERSION.to_owned(),
+        app: None,
+    };
     assert_eq!(session.ask(Request::PrepareUpdate), ready);
     assert_eq!(
         std::fs::read(daemon.state_file("update.sh")).unwrap(),
@@ -201,7 +209,9 @@ async fn a_signed_release_is_fetched_and_its_installer_runs() {
     assert_eq!(asked_through(&proxy), 7);
 
     // A real installer ends the daemon. This one fails, and the user must hear why.
-    assert_eq!(session.ask(Request::InstallUpdate), Response::Done);
+    let error = session.refusal(install("9.10.1"));
+    assert_eq!(error.message, "No update is ready.");
+    assert_eq!(session.ask(install(VERSION)), Response::Done);
     let reason = session.event(|event| match event {
         Event::UpdateFailed { reason } => Some(reason),
         _ => None,
@@ -210,7 +220,7 @@ async fn a_signed_release_is_fetched_and_its_installer_runs() {
     let mark = super::read(&daemon.state_file("installed"));
     assert_eq!(mark, "installed 9.10.2\n");
     // The next try begins with a new download.
-    let error = session.refusal(Request::InstallUpdate);
+    let error = session.refusal(install(VERSION));
     assert_eq!(error.message, "No update is ready.");
 }
 
@@ -237,7 +247,7 @@ async fn nothing_that_ekorre_did_not_sign_is_installed() {
         daemon.platform.route_direct(GITHUB, server);
         assert_eq!(session.refusal(Request::PrepareUpdate).message, reason);
         assert!(!daemon.state_file("update.sh").exists());
-        let error = session.refusal(Request::InstallUpdate);
+        let error = session.refusal(install(VERSION));
         assert_eq!(error.message, "No update is ready.");
     }
 }

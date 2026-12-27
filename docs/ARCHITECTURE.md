@@ -704,9 +704,9 @@ pub enum Request {
     CheckForUpdate,
     /// Fetches and checks the newest release, the same way.
     PrepareUpdate,
-    /// Starts to install what `PrepareUpdate` got. When it works, the daemon stops and a newer one
-    /// takes its place. Otherwise `UpdateFailed` follows.
-    InstallUpdate,
+    /// Starts to install the version that `PrepareUpdate` got for this client. When it works, the
+    /// daemon stops and a newer one takes its place. Otherwise `UpdateFailed` follows.
+    InstallUpdate { version: String },
     /// Reconnect only the active source in the same country, with a new session token.
     ChangeSession { source: SourceId, country: CountryCode, mode: SessionMode, minutes: Option<u16> },
 }
@@ -730,7 +730,7 @@ pub enum Response {
     /// Three numbers, such as "0.1.2". It can be the version that is installed.
     LatestRelease { version: String },
     /// The new desktop app, which the client puts in place before `InstallUpdate`. Only on macOS.
-    UpdateReady { app: Option<PathBuf> },
+    UpdateReady { version: String, app: Option<PathBuf> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1397,8 +1397,8 @@ DB-IP publishes a new file each month. Update the month and hash together in a r
 - The package waits in the state directory, where only root or administrators can write. So nobody can exchange it between the check and the start.
 - An installer stops the daemon, and the firewall then holds as in any restart. A daemon that was connected blocks until the next one has connected again.
 - Linux: `systemd-run` starts `dpkg --install` and `systemctl restart ekorred` in a unit of their own, because the unit of the daemon may not write to `/usr`.
-- Windows: `Setup.exe /S /UPDATE` runs as SYSTEM. It moves the programs that still run into a `previous-*` folder instead of ending them, keeps `access.json`, and puts the old files back when the new service does not start.
-- macOS: the daemon copies `Ekorre.app` out of the image to `/var/run/ekorre/update`. The window puts it in place of its own app, because that folder belongs to the user, and root must not write to a path that a user controls. Then `service.sh install` replaces the service, as in the setup.
+- Windows: `Setup.exe /S /UPDATE` runs as SYSTEM. It moves the programs that still run into a `previous-*` folder instead of ending them, keeps `access.json`, and puts the old files back when a file cannot be written or the new service does not start.
+- macOS: the daemon copies `Ekorre.app` out of the image to `/var/run/ekorre/update`. The window puts it in place of its own app, because that folder belongs to the user, and root must not write to a path that a user controls. It keeps the old app beside it until the new version starts, and puts it back when the update fails. Then `service.sh install` replaces the service, as in the setup.
 - `install_update` answers when the installer has started. When it works, the daemon stops, and the window waits for one with a higher version. If the installer ends and the daemon still runs three seconds later, `update_failed` tells why. The wait is there because systemd ends the daemon and `systemd-run` together. When the higher version answers, the window starts its own program again, which is the new one by now. A daemon with the old version means that the update failed.
 
 The window decides when to ask: at most once in 24 hours, counted from the start of the last check, even if it failed. It keeps the newest version that it heard of, so a restart does not hide it. `check_updates`, `last_update_check` and `latest_release` are preferences of the window and not `Settings`, because the daemon never checks by itself.

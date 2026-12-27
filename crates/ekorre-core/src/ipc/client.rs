@@ -275,15 +275,15 @@ impl Client {
         ask!(self, Request::CheckForUpdate, Response::LatestRelease { version } => version)
     }
 
-    /// Fetches and checks the newest release. Returns the new desktop app, which has to be in place
-    /// before [`Client::install_update`]. Only macOS has one.
-    pub fn prepare_update(&self) -> Result<Option<PathBuf>, ClientError> {
-        ask!(self, Request::PrepareUpdate, Response::UpdateReady { app } => app)
+    /// Fetches and checks the newest release. Returns its version for [`Client::install_update`], and
+    /// the new desktop app, which has to be in place before that. Only macOS has one.
+    pub fn prepare_update(&self) -> Result<(String, Option<PathBuf>), ClientError> {
+        ask!(self, Request::PrepareUpdate, Response::UpdateReady { version, app } => (version, app))
     }
 
     /// Returns when the installer starts. When it works, the connection ends soon after.
-    pub fn install_update(&self) -> Result<(), ClientError> {
-        ask!(self, Request::InstallUpdate, Response::Done => ())
+    pub fn install_update(&self, version: String) -> Result<(), ClientError> {
+        ask!(self, Request::InstallUpdate { version }, Response::Done => ())
     }
 
     pub fn close_lease(&self, lease: Uuid) -> Result<(), ClientError> {

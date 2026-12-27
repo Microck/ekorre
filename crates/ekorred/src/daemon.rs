@@ -299,8 +299,10 @@ impl Daemon {
             Message::UpdatePrepared { result, reply } => {
                 let (update, answer) = match result {
                     Ok(ready) => {
-                        let app = ready.app.clone();
-                        let answer = Outcome::Ok(Response::UpdateReady { app });
+                        let answer = Outcome::Ok(Response::UpdateReady {
+                            version: ready.version.clone(),
+                            app: ready.app.clone(),
+                        });
                         (Update::Ready(ready), answer)
                     }
                     Err(error) => (Update::None, Outcome::Error(error)),

@@ -120,9 +120,11 @@ pub enum Request {
     CheckForUpdate,
     /// Fetches and checks the newest release, the same way.
     PrepareUpdate,
-    /// Starts to install what `PrepareUpdate` got. When it works, the daemon stops and a newer one
-    /// takes its place. Otherwise `UpdateFailed` follows.
-    InstallUpdate,
+    /// Starts to install the version that `PrepareUpdate` got for this client. When it works, the
+    /// daemon stops and a newer one takes its place. Otherwise `UpdateFailed` follows.
+    InstallUpdate {
+        version: String,
+    },
     ChangeSession {
         source: SourceId,
         country: CountryCode,
@@ -180,6 +182,7 @@ pub enum Response {
         version: String,
     },
     UpdateReady {
+        version: String,
         /// The new desktop app, which the client puts in place before `InstallUpdate`. Only macOS
         /// has one: there the app belongs to the user, and elsewhere to the installer.
         app: Option<PathBuf>,

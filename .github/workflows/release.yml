@@ -235,13 +235,16 @@ jobs:
           $action = New-ScheduledTaskAction -Execute $setup -Argument "/S /UPDATE /D=$folder"
           Register-ScheduledTask update -Action $action -User SYSTEM -RunLevel Highest | Out-Null
           $before = (Get-CimInstance Win32_Service -Filter "Name='Ekorre'").ProcessId
-          Start-ScheduledTask update
-          $deadline = (Get-Date).AddMinutes(2)
-          do {
-            Start-Sleep 1
-            $state = (Get-ScheduledTask update).State
-          } while ($state -eq 'Running' -and (Get-Date) -lt $deadline)
-          $code = (Get-ScheduledTaskInfo update).LastTaskResult
+          function Update-Ekorre {
+            Start-ScheduledTask update
+            $deadline = (Get-Date).AddMinutes(2)
+            do {
+              Start-Sleep 1
+              $script:state = (Get-ScheduledTask update).State
+            } while ($state -eq 'Running' -and (Get-Date) -lt $deadline)
+            (Get-ScheduledTaskInfo update).LastTaskResult
+          }
+          $code = Update-Ekorre
           if ($state -eq 'Running' -or $code -ne 0) { throw "the update from the app ended with $state, $code" }
           (Get-Service Ekorre).WaitForStatus('Running', '00:00:20')
           $after = (Get-CimInstance Win32_Service -Filter "Name='Ekorre'").ProcessId
@@ -253,6 +256,19 @@ jobs:
           if ($window.HasExited -and $window.ExitCode -eq 1) { throw 'the update closed the window' }
           if (-not (Test-Path "$folder\ekorre-ui.exe")) { throw 'the new window is missing' }
           Stop-Process $window -Force -ErrorAction SilentlyContinue
+
+          # An update that cannot write a file puts the version from before back.
+          $mark = "$folder\ekorre.exe"
+          (Get-Item $mark).LastWriteTime = '2020-01-01'
+          $lock = [IO.File]::Open("$folder\LICENSE", 'Open', 'Read', 'None')
+          $code = Update-Ekorre
+          $lock.Close()
+          if ($state -eq 'Running' -or $code -eq 0) { throw "the broken update ended with $state, $code" }
+          (Get-Service Ekorre).WaitForStatus('Running', '00:00:20')
+          & $mark status
+          if ($LASTEXITCODE -ne 0) { throw 'the service does not answer after the broken update' }
+          if ((Get-Item $mark).LastWriteTime.Year -ne 2020) { throw 'the old files are not back' }
+          if ((Get-Content -Raw $access) -ne $users) { throw 'the broken update changed who may use Ekorre' }
           Unregister-ScheduledTask update -Confirm:$false
 
           # With _?= the uninstaller runs in place, so that -Wait waits for it.

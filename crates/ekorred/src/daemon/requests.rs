@@ -50,7 +50,7 @@ impl Daemon {
             Request::CheckForUpdate => return self.check_for_update(reply),
             Request::PrepareUpdate => return self.prepare_update(reply),
             Request::CloseLease { lease } => self.close_lease(connection, lease),
-            Request::InstallUpdate => self.install_update(user),
+            Request::InstallUpdate { version } => self.install_update(&version, user),
             Request::GetStatus => Ok(Response::Status {
                 status: self.status(),
             }),
@@ -407,12 +407,13 @@ impl Daemon {
         });
     }
 
-    fn install_update(&mut self, user: SessionUser) -> Reply {
+    fn install_update(&mut self, version: &str, user: SessionUser) -> Reply {
         let Some(installer) = self.updates.installer else {
             return Err(invalid("This copy of Ekorre cannot update itself."));
         };
         let ready = match std::mem::replace(&mut self.update, Update::Busy) {
-            Update::Ready(ready) => ready,
+            // Another client may have prepared another release since.
+            Update::Ready(ready) if ready.version == version => ready,
             other => {
                 self.update = other;
                 return Err(invalid("No update is ready."));

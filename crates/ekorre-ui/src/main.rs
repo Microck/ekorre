@@ -78,6 +78,7 @@ fn main() {
         // Scenes say themselves what they show, and nothing may ask for a password in a smoke test.
         if !is_smoke_test && !rune::is_headless() {
             state.setup = Setup::of_this_program();
+            setup::forget_old_app();
             state.browsers = launch::Browser::installed();
             state.can_pick_window = window_picker::supported();
         }
