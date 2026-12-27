@@ -110,33 +110,29 @@ pub async fn download(
 
     // A try that was cancelled can still write for a moment, so no two tries share a file. Only a
     // package that was checked gets the name that is installed.
-    let part = folder.join(format!("{PART}{}", Uuid::new_v4()));
+    let part = Part(folder.join(format!("{PART}{}", Uuid::new_v4())));
     let unsaved = |error: io::Error| {
         warn!(kind = %error.kind(), "an update could not be saved");
         failed("The update could not be saved. Check that there is enough free disk space.")
     };
-    let file = tokio::fs::File::create(&part).await.map_err(unsaved)?;
+    let file = tokio::fs::File::create(&part.0).await.map_err(unsaved)?;
     let mut file = Hashed {
         file,
         hash: Context::new(&SHA256),
     };
-    let fetched = connector
+    connector
         .release_file(road, &version, &name, MAX_PACKAGE_BYTES, &mut file)
-        .await;
-    if let Err(error) = fetched {
-        let _ = fs::remove_file(&part);
-        return Err(unanswered(error));
-    }
+        .await
+        .map_err(unanswered)?;
     // Before anything starts it. Windows runs no program that is open for writing.
     file.file.sync_all().await.map_err(unsaved)?;
     drop(file.file);
     if hex(file.hash.finish().as_ref()) != expected {
         warn!("the checksum of an update is wrong");
-        let _ = fs::remove_file(&part);
         return Err(failed("The download was damaged. Try again."));
     }
     let path = folder.join(installer.saved_as);
-    fs::rename(&part, &path).map_err(unsaved)?;
+    fs::rename(&part.0, &path).map_err(unsaved)?;
     Ok(Package { version, path })
 }
 
@@ -251,6 +247,16 @@ fn is_newer(release: &str) -> bool {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A package that is not checked yet. It goes when nobody needs it any more, also when a change of the
+/// connection ends the download. After the check it has another name, and then this does nothing.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 /// Hashes what goes into the file on its way there.

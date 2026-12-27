@@ -58,6 +58,10 @@ Var FilesFailed
   ${If} ${FileExists} "$Previous\${File}"
     Delete "$INSTDIR\${File}"
     Rename "$Previous\${File}" "$INSTDIR\${File}"
+    ; What is still there did not get back.
+    ${If} ${FileExists} "$Previous\${File}"
+      StrCpy $FilesFailed 1
+    ${EndIf}
   ${EndIf}
 !macroend
 
@@ -161,16 +165,22 @@ Section "Ekorre"
     StrCpy $2 0
     ${Do}
       IntOp $2 $2 + 1
+      StrCpy $FilesFailed 0
       !insertmacro ForEachProgram PutBack
       nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install-service.ps1" -KeepUsers'
       Pop $1
       ${If} $1 == "0"
+      ${AndIf} $FilesFailed == 0
         ${Break}
       ${EndIf}
+      ; It runs from the files that have to go.
+      nsExec::Exec 'net.exe stop Ekorre'
+      Pop $3
       Sleep 3000
     ${LoopUntil} $2 >= 3
     ; 3 means that the version from before works again, and 4 that someone has to install Ekorre anew.
     ${If} $1 == "0"
+    ${AndIf} $FilesFailed == 0
       SetErrorLevel 3
     ${Else}
       SetErrorLevel 4
