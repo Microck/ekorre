@@ -174,6 +174,8 @@ Additional verified pairs:
 
 ## Logo provenance
 
-`ekorre-on.svg` is a vector trace of a Nano Banana restyle of the previous full logo using the in-app head as a reference. The unmasked version pairs the same body with the head from `ekorre-off-small.svg`, cropped from an OpenVector trace of artwork supplied by the project owner.
+Nano Banana restyled the previous full logo using the in-app head as a reference. The unmasked version pairs the same body with the head from `ekorre-off-small.svg`, cropped from an OpenVector trace of artwork supplied by the project owner.
+
+OpenVector 0.3.1 traced both full-size masters from 1024 px transparent renders of the cleaned artwork. The batch used stacked SVG output, a 16-pixel minimum region and a fixed palette of black, white, `#8a5430`, `#f3e3d0`, `#b3b3b3` and transparency.
 
 The previous mask and pose came from the logo of the Spanish political party Se Acabó La Fiesta (SALF) on [Wikipedia](https://en.wikipedia.org/wiki/File:Logo_of_the_Se_Acab%C3%B3_La_Fiesta.png), hosted there as non-free fair-use media. No reuse license is on file for the SALF logo, so replace the four master SVGs before shipping public builds.
