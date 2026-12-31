@@ -15,7 +15,7 @@ See `docs/UI_REDESIGN.md` for how each screen uses these tokens.
 Four SVG files generate every raster icon in the project:
 
 1. Replace these files in `icons/` using the exact same filenames, a square `viewBox`, a transparent background, and `width="512" height="512"` on the root `<svg>`.
-2. Run `bash assets/icons/build.sh`.
+2. Run `bash assets/icons/build.sh`. Copy `icons/ekorre-on.svg` to `../docs-site/public/brand/ekorre.svg` when the full logo changes.
 
 | Master | State | Used for |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Four SVG files generate every raster icon in the project:
 | `ekorre-on-small.svg` | Connected / blocked (head only) | 32 px and below, header, map pin, and tray |
 | `ekorre-off-small.svg` | Disconnected (head only) | 32 px and below, header, map pin, and tray |
 
-The small masters omit the body and fine fur shading (which blur below 32 px) and add a light halo so dark ears stay legible against dark panels. A simpler replacement logo can use the same SVG for both sizes.
+The small masters omit the body so the face stays legible at small sizes. Both sizes use a white outline for contrast on dark panels. A simpler replacement logo can use the same SVG for both sizes.
 
 `build.sh` requires `rsvg-convert`, ImageMagick 7 (`magick`), and `jq` (and uses `optimo` if installed). It wipes and regenerates `app/`, `tray/`, and `extension/`, so never hand-edit generated PNGs. All output PNGs are 8-bit RGBA. Keep the four filenames unchanged and no application code needs updating, except for the mask below.
 
@@ -174,4 +174,6 @@ Additional verified pairs:
 
 ## Logo provenance
 
-`ekorre-on.svg` is a vector trace of the Spanish political party Se Acabó La Fiesta (SALF) logo from [Wikipedia](https://en.wikipedia.org/wiki/File:Logo_of_the_Se_Acab%C3%B3_La_Fiesta.png), hosted there as non-free fair-use media. `ekorre-off.svg` is an OpenVector trace of the unmasked artwork supplied by the project owner, and `ekorre-off-small.svg` is its head-only crop. No reuse license is on file for the SALF logo, so replace the four master SVGs before shipping public builds.
+`ekorre-on.svg` is a vector trace of a Nano Banana restyle of the previous full logo using the in-app head as a reference. The unmasked version pairs the same body with the head from `ekorre-off-small.svg`, cropped from an OpenVector trace of artwork supplied by the project owner.
+
+The previous mask and pose came from the logo of the Spanish political party Se Acabó La Fiesta (SALF) on [Wikipedia](https://en.wikipedia.org/wiki/File:Logo_of_the_Se_Acab%C3%B3_La_Fiesta.png), hosted there as non-free fair-use media. No reuse license is on file for the SALF logo, so replace the four master SVGs before shipping public builds.
